@@ -1,3 +1,5 @@
+import 'support/market_fakes.dart';
+
 import 'dart:async';
 
 import 'package:campus_market/main.dart';
@@ -41,7 +43,13 @@ Future<(_Sessions, _Market)> _openApp(WidgetTester tester) async {
   final auth = _Sessions();
   final market = _Market();
   addTearDown(auth.events.close);
-  await tester.pumpWidget(CampusMarketApp(auth: auth, service: market));
+  await tester.pumpWidget(
+    CampusMarketApp(
+      auth: auth,
+      service: market,
+      categoryPreferences: MemoryCategoryPreferences(),
+    ),
+  );
   expect(find.byType(CircularProgressIndicator), findsOneWidget);
   return (auth, market);
 }

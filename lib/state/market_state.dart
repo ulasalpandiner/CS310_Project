@@ -5,9 +5,19 @@ import 'package:flutter/foundation.dart';
 import '../models/listing.dart';
 import '../models/market_user.dart';
 import '../services/market_service.dart';
+import '../services/category_preferences.dart';
+
+enum FeedPreview { live, loading, empty, error }
+
+const demoStatesEnabled = kDebugMode && bool.fromEnvironment('DEMO_STATES');
 
 class MarketState extends ChangeNotifier {
-  MarketState(this._service, this.user) {
+  MarketState(
+    this._service,
+    this.user, {
+    CategoryPreferences? categoryPreferences,
+  }) : _preferences = categoryPreferences ?? DeviceCategoryPreferences() {
+    unawaited(restoreCategory());
     retryListings();
     unawaited(_saveProfile());
   }
@@ -16,9 +26,114 @@ class MarketState extends ChangeNotifier {
   final MarketUser user;
   late StreamSubscription<List<Listing>> _listingSubscription;
   bool _listeningToListings = false;
+  int _listingRevision = 0;
   bool _disposed = false;
-  List<Listing>? listings;
-  bool listingError = false;
+  List<Listing>? _listings;
+  bool _listingError = false;
+  FeedPreview _preview = FeedPreview.live;
+  static const allItems = 'All items';
+  final CategoryPreferences _preferences;
+  String category = allItems;
+  bool categoryRestoring = true;
+  String? categoryError;
+  bool _categoryReadFailed = false;
+  int _categoryRevision = 0;
+  Future<void> _categoryWrites = Future.value();
+
+  // Presentation overrides never change the Firestore stream or stored items.
+  FeedPreview get preview => _preview;
+  bool get feedLoading =>
+      _preview == FeedPreview.loading ||
+      (_preview == FeedPreview.live && _listings == null && !_listingError);
+  bool get listingError => _listingError;
+  bool get feedError =>
+      _preview == FeedPreview.error ||
+      (_preview == FeedPreview.live && _listingError);
+  List<Listing>? get listings => _listings;
+  bool get feedReady => !feedLoading && !feedError;
+
+  List<Listing> search({
+    String query = '',
+    double? minPrice,
+    double? maxPrice,
+  }) {
+    if (_preview == FeedPreview.empty) return [];
+    final keyword = query.trim().toLowerCase();
+    return (_listings ?? const <Listing>[])
+        .where(
+          (item) =>
+              !item.isSold &&
+              (category == allItems || item.category == category) &&
+              '${item.title} ${item.description}'.toLowerCase().contains(
+                keyword,
+              ) &&
+              (minPrice == null || item.price >= minPrice) &&
+              (maxPrice == null || item.price <= maxPrice),
+        )
+        .toList();
+  }
+
+  Future<void> restoreCategory() async {
+    final revision = _categoryRevision;
+    categoryRestoring = true;
+    categoryError = null;
+    try {
+      final saved = await _preferences.read(user.id);
+      if (_disposed || revision != _categoryRevision) return;
+      category = listingCategories.contains(saved) ? saved! : allItems;
+      _categoryReadFailed = false;
+    } catch (_) {
+      if (_disposed || revision != _categoryRevision) return;
+      _categoryReadFailed = true;
+      categoryError = 'Could not restore your category on this device.';
+    } finally {
+      if (!_disposed && revision == _categoryRevision) {
+        categoryRestoring = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> selectCategory(String value) {
+    if (_disposed || ![allItems, ...listingCategories].contains(value)) {
+      return Future.value();
+    }
+    category = value;
+    categoryRestoring = false;
+    categoryError = null;
+    _categoryReadFailed = false;
+    final revision = ++_categoryRevision;
+    notifyListeners();
+    // Serialize fast taps so the last choice is also the value on disk.
+    _categoryWrites = _categoryWrites.then((_) async {
+      try {
+        await _preferences.write(user.id, value);
+        if (!_disposed && revision == _categoryRevision) categoryError = null;
+      } catch (_) {
+        if (!_disposed && revision == _categoryRevision) {
+          categoryError = 'Could not save your category on this device.';
+        }
+      }
+      if (!_disposed) notifyListeners();
+    });
+    return _categoryWrites;
+  }
+
+  Future<void> retryCategory() =>
+      _categoryReadFailed ? restoreCategory() : selectCategory(category);
+
+  void previewFeed(FeedPreview value) {
+    if (!demoStatesEnabled || _disposed) return;
+    _preview = value;
+    notifyListeners();
+  }
+
+  void refreshFeed() {
+    if (_disposed) return;
+    _preview = FeedPreview.live;
+    retryListings();
+  }
+
   bool profileError = false;
 
   bool get canUploadPhotos => _service.canUploadPhotos;
@@ -40,20 +155,24 @@ class MarketState extends ChangeNotifier {
   }
 
   void retryListings() {
+    if (_disposed) return;
+    final revision = ++_listingRevision;
     if (_listeningToListings) unawaited(_listingSubscription.cancel());
     _listeningToListings = true;
-    listingError = false;
-    listings = null;
+    _listingError = false;
+    _listings = null;
     _listingSubscription = _service
         .watchListings(user.id)
         .listen(
           (items) {
-            listings = items;
-            listingError = false;
+            if (_disposed || revision != _listingRevision) return;
+            _listings = List.unmodifiable(items);
+            _listingError = false;
             notifyListeners();
           },
           onError: (Object error) {
-            listingError = true;
+            if (_disposed || revision != _listingRevision) return;
+            _listingError = true;
             notifyListeners();
           },
         );

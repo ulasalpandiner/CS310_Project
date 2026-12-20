@@ -6,6 +6,7 @@ import 'models/market_user.dart';
 import 'screens/account_screens.dart';
 import 'screens/home_screen.dart';
 import 'services/auth_service.dart';
+import 'services/category_preferences.dart';
 import 'services/firebase_setup.dart';
 import 'services/market_service.dart';
 import 'state/market_state.dart';
@@ -39,10 +40,16 @@ Future<void> main() async {
 }
 
 class CampusMarketApp extends StatefulWidget {
-  const CampusMarketApp({super.key, required this.auth, required this.service});
+  const CampusMarketApp({
+    super.key,
+    required this.auth,
+    required this.service,
+    this.categoryPreferences,
+  });
 
   final AuthService auth;
   final MarketService service;
+  final CategoryPreferences? categoryPreferences;
 
   @override
   State<CampusMarketApp> createState() => _CampusMarketAppState();
@@ -86,7 +93,11 @@ class _CampusMarketAppState extends State<CampusMarketApp> {
       if (!ready || user == null) return app;
       return ChangeNotifierProvider(
         key: ValueKey(user.id),
-        create: (_) => MarketState(widget.service, user),
+        create: (_) => MarketState(
+          widget.service,
+          user,
+          categoryPreferences: widget.categoryPreferences,
+        ),
         child: app,
       );
     },

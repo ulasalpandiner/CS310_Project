@@ -5,6 +5,7 @@ import '../models/listing.dart';
 import '../theme.dart';
 import '../state/market_state.dart';
 import '../widgets/data_status.dart';
+import '../widgets/listings_state.dart';
 import '../widgets/market_ui.dart';
 import 'listing_form_screen.dart';
 import 'listing_screens.dart';
@@ -24,7 +25,6 @@ class _HomeScreenState extends State<HomeScreen> {
   final _listingSection = GlobalKey();
   bool _loggingOut = false;
   final List<Conversation> _conversations = [];
-  String _category = 'All items';
 
   Future<void> _logout() async {
     setState(() => _loggingOut = true);
@@ -37,7 +37,8 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _selectCategory(String value) => setState(() => _category = value);
+  void _selectCategory(String value) =>
+      context.read<MarketState>().selectCategory(value);
 
   Future<void> _openListing(BuildContext context, Listing listing) =>
       Navigator.push<void>(
@@ -115,9 +116,11 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  void _openSearch() => _openWithListings(
-    'Search',
-    (items) => SearchScreen(listings: items, onOpenListing: _openListing),
+  void _openSearch() => Navigator.push<void>(
+    context,
+    MaterialPageRoute(
+      builder: (_) => SearchScreen(onOpenListing: _openListing),
+    ),
   );
 
   void _openMessages() => _openWithListings(
@@ -143,17 +146,18 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final market = context.watch<MarketState>();
-    final activeListings = (market.listings ?? const <Listing>[])
-        .where(
-          (item) =>
-              !item.isSold &&
-              (_category == 'All items' || item.category == _category),
-        )
-        .toList();
+    final activeListings = market.search();
+    final category = market.category;
 
     return MarketPage(
       title: 'CampusMarket',
       actions: [
+        if (demoStatesEnabled) const ListingsRehearsalMenu(),
+        IconButton(
+          tooltip: 'Refresh listings',
+          onPressed: market.feedLoading ? null : market.refreshFeed,
+          icon: const Icon(Icons.refresh_rounded),
+        ),
         IconButton(
           tooltip: 'Log out',
           onPressed: _loggingOut ? null : _logout,
@@ -199,27 +203,31 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                           child: ChoiceChip(
                             label: Text(category),
-                            selected: _category == category,
+                            selected: market.category == category,
                             materialTapTargetSize: MaterialTapTargetSize.padded,
-                            onSelected: (_) => _selectCategory(category),
+                            onSelected: market.categoryRestoring
+                                ? null
+                                : (_) => _selectCategory(category),
                           ),
                         ),
                     ],
                   ),
                 ),
+                const CategorySaveNotice(),
                 const SizedBox(height: AppSpacing.medium),
                 Semantics(
                   key: _listingSection,
                   header: true,
                   child: const Text('Active on campus', style: AppText.heading),
                 ),
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    '${activeListings.length} ${activeListings.length == 1 ? 'listing' : 'listings'}',
-                    style: AppText.note,
+                if (market.feedReady)
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      '${activeListings.length} ${activeListings.length == 1 ? 'listing' : 'listings'}',
+                      style: AppText.note,
+                    ),
                   ),
-                ),
                 const SizedBox(height: AppSpacing.medium),
               ],
             ),
@@ -231,26 +239,19 @@ class _HomeScreenState extends State<HomeScreen> {
                 retry: market.retryProfile,
               ),
             ),
-          if (market.listingError || market.listings == null)
-            SliverToBoxAdapter(
-              child: DataStatus(
-                message: market.listingError
-                    ? 'Could not load listings.'
-                    : 'Loading listings',
-                retry: market.listingError ? market.retryListings : null,
-              ),
-            )
+          if (!market.feedReady)
+            const SliverToBoxAdapter(child: ListingsState())
           else if (activeListings.isEmpty)
             SliverToBoxAdapter(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   EmptyState(
-                    message: _category == 'All items'
+                    message: category == MarketState.allItems
                         ? 'No active listings yet.'
-                        : 'No active listings in $_category.',
+                        : 'No active listings in $category.',
                   ),
-                  if (_category != 'All items')
+                  if (category != MarketState.allItems)
                     TextButton(
                       onPressed: () => _selectCategory('All items'),
                       child: const Text('Browse all items'),

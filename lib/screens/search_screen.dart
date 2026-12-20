@@ -1,18 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' show OrdinalSortKey;
+import 'package:provider/provider.dart';
 
 import '../models/listing.dart';
+import '../state/market_state.dart';
 import '../theme.dart';
+import '../widgets/listings_state.dart';
 import '../widgets/market_ui.dart';
 
 class SearchScreen extends StatefulWidget {
-  const SearchScreen({
-    super.key,
-    required this.listings,
-    required this.onOpenListing,
-  });
+  const SearchScreen({super.key, required this.onOpenListing});
 
-  final List<Listing> listings;
   final Future<void> Function(BuildContext, Listing) onOpenListing;
 
   @override
@@ -25,15 +23,14 @@ class _SearchScreenState extends State<SearchScreen> {
   final _keyword = TextEditingController();
   final _min = TextEditingController();
   final _max = TextEditingController();
-  String _selectedCategory = 'All';
-  String _appliedCategory = 'All';
+  String _selectedCategory = MarketState.allItems;
   String _query = '';
   double? _minPrice;
   double? _maxPrice;
   bool _showFilters = false;
 
-  int get _filterCount =>
-      (_appliedCategory == 'All' ? 0 : 1) +
+  int _filterCount(String category) =>
+      (category == MarketState.allItems ? 0 : 1) +
       (_minPrice == null && _maxPrice == null ? 0 : 1);
 
   @override
@@ -62,11 +59,11 @@ class _SearchScreenState extends State<SearchScreen> {
     if (!_formKey.currentState!.validate()) return;
     _filterToggleFocus.requestFocus();
     setState(() {
-      _appliedCategory = _selectedCategory;
       _minPrice = _parsePrice(_min.text);
       _maxPrice = _parsePrice(_max.text);
       _showFilters = false;
     });
+    context.read<MarketState>().selectCategory(_selectedCategory);
   }
 
   void _clearFilters({bool clearKeyword = false}) {
@@ -75,27 +72,18 @@ class _SearchScreenState extends State<SearchScreen> {
     _max.clear();
     _filterToggleFocus.requestFocus();
     setState(() {
-      _selectedCategory = 'All';
-      _appliedCategory = 'All';
+      _selectedCategory = MarketState.allItems;
       _minPrice = null;
       _maxPrice = null;
       _showFilters = false;
       if (clearKeyword) _query = '';
     });
+    context.read<MarketState>().selectCategory(MarketState.allItems);
   }
 
   void _clearQuery() {
     _keyword.clear();
     setState(() => _query = '');
-  }
-
-  bool _matches(Listing listing) {
-    final text = '${listing.title} ${listing.description}'.toLowerCase();
-    return !listing.isSold &&
-        text.contains(_query) &&
-        (_appliedCategory == 'All' || listing.category == _appliedCategory) &&
-        (_minPrice == null || listing.price >= _minPrice!) &&
-        (_maxPrice == null || listing.price <= _maxPrice!);
   }
 
   String _priceLabel(double price) => price == price.truncateToDouble()
@@ -200,13 +188,17 @@ class _SearchScreenState extends State<SearchScreen> {
                     isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Category'),
                     items: [
-                      for (final category in ['All', ...listingCategories])
+                      for (final category in [
+                        MarketState.allItems,
+                        ...listingCategories,
+                      ])
                         DropdownMenuItem(
                           value: category,
                           child: Text(category),
                         ),
                     ],
-                    onChanged: (value) => _selectedCategory = value ?? 'All',
+                    onChanged: (value) =>
+                        _selectedCategory = value ?? MarketState.allItems,
                   ),
                 ),
                 const SizedBox(height: AppSpacing.medium),
@@ -242,13 +234,28 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final results = widget.listings.where(_matches).toList();
-    final hasCriteria = _query.isNotEmpty || _filterCount > 0;
+    final provider = context.watch<MarketState>();
+    final results = provider.search(
+      query: _query,
+      minPrice: _minPrice,
+      maxPrice: _maxPrice,
+    );
+    final category = provider.category;
+    final filterCount = _filterCount(category);
+    final hasCriteria = _query.isNotEmpty || filterCount > 0;
     final minimum = _minPrice;
     final maximum = _maxPrice;
 
     return MarketPage(
       title: 'Search & filters',
+      actions: [
+        if (demoStatesEnabled) const ListingsRehearsalMenu(),
+        IconButton(
+          tooltip: 'Refresh listings',
+          onPressed: provider.feedLoading ? null : () => provider.refreshFeed(),
+          icon: const Icon(Icons.refresh_rounded),
+        ),
+      ],
       child: Form(
         key: _formKey,
         child: CustomScrollView(
@@ -298,24 +305,31 @@ class _SearchScreenState extends State<SearchScreen> {
                               expanded: _showFilters,
                               child: OutlinedButton.icon(
                                 focusNode: _filterToggleFocus,
-                                onPressed: () {
-                                  _filterToggleFocus.requestFocus();
-                                  setState(() => _showFilters = !_showFilters);
-                                },
+                                onPressed: provider.categoryRestoring
+                                    ? null
+                                    : () {
+                                        _filterToggleFocus.requestFocus();
+                                        if (!_showFilters) {
+                                          _selectedCategory = category;
+                                        }
+                                        setState(
+                                          () => _showFilters = !_showFilters,
+                                        );
+                                      },
                                 icon: Icon(
                                   _showFilters
                                       ? Icons.expand_less_rounded
                                       : Icons.tune_rounded,
                                 ),
                                 label: Text(
-                                  _filterCount == 0
+                                  filterCount == 0
                                       ? 'Filters'
-                                      : 'Filters ($_filterCount)',
+                                      : 'Filters ($filterCount)',
                                 ),
                               ),
                             ),
                           ),
-                          if (_filterCount > 0 && !_showFilters)
+                          if (filterCount > 0 && !_showFilters)
                             FocusTraversalOrder(
                               order: const NumericFocusOrder(2),
                               child: TextButton(
@@ -334,14 +348,15 @@ class _SearchScreenState extends State<SearchScreen> {
                           curve: Curves.easeOutCubic,
                           child: _filtersPanel(),
                         ),
-                      if (_filterCount > 0 && !_showFilters) ...[
+                      const CategorySaveNotice(),
+                      if (filterCount > 0 && !_showFilters) ...[
                         const SizedBox(height: AppSpacing.small),
                         Wrap(
                           spacing: AppSpacing.small,
                           runSpacing: AppSpacing.small,
                           children: [
-                            if (_appliedCategory != 'All')
-                              MarketBadge(label: _appliedCategory),
+                            if (category != MarketState.allItems)
+                              MarketBadge(label: category),
                             if (minimum != null)
                               MarketBadge(
                                 label: 'Min TRY ${_priceLabel(minimum)}',
@@ -359,21 +374,24 @@ class _SearchScreenState extends State<SearchScreen> {
                 ),
               ),
             ),
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: AppSpacing.medium),
-                child: Semantics(
-                  container: true,
-                  header: true,
-                  liveRegion: true,
-                  child: Text(
-                    '${results.length} ${results.length == 1 ? 'result' : 'results'}',
-                    style: AppText.heading,
+            if (provider.feedReady)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: AppSpacing.medium),
+                  child: Semantics(
+                    container: true,
+                    header: true,
+                    liveRegion: true,
+                    child: Text(
+                      '${results.length} ${results.length == 1 ? 'result' : 'results'}',
+                      style: AppText.heading,
+                    ),
                   ),
                 ),
               ),
-            ),
-            if (results.isEmpty)
+            if (!provider.feedReady)
+              const SliverToBoxAdapter(child: ListingsState())
+            else if (results.isEmpty)
               SliverToBoxAdapter(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -404,7 +422,6 @@ class _SearchScreenState extends State<SearchScreen> {
                       listing: listing,
                       onTap: () async {
                         await widget.onOpenListing(context, listing);
-                        if (mounted) setState(() {});
                       },
                     ),
                   );
