@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:campus_market/models/chat.dart';
 import 'package:campus_market/models/listing.dart';
 import 'package:campus_market/models/market_user.dart';
 import 'package:campus_market/screens/home_screen.dart';
@@ -25,6 +26,10 @@ class _ListingService extends Fake implements MarketService {
 
   @override
   bool get canUploadPhotos => false;
+
+  @override
+  Stream<List<Conversation>> watchConversations(String viewerId) =>
+      Stream.value(const <Conversation>[]);
 
   @override
   Stream<List<Listing>> watchListings(String viewerId) => changes.stream;

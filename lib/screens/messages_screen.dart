@@ -1,184 +1,63 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
+import '../models/chat.dart';
 import '../models/listing.dart';
+import '../state/market_state.dart';
 import '../theme.dart';
+import '../widgets/data_status.dart';
 import '../widgets/market_ui.dart';
 
-class Conversation {
-  Conversation({required this.listingId, required this.messages});
+class MessagesScreen extends StatelessWidget {
+  const MessagesScreen({super.key, required this.onOpenListing});
 
-  final String listingId;
-  final List<ChatMessage> messages;
-}
-
-class ChatMessage {
-  const ChatMessage({
-    required this.text,
-    required this.fromMe,
-    required this.time,
-  });
-
-  final String text;
-  final bool fromMe;
-  final String time;
-}
-
-class MessagesScreen extends StatefulWidget {
-  const MessagesScreen({
-    super.key,
-    required this.listings,
-    required this.conversations,
-    required this.onOpenListing,
-  });
-
-  final List<Listing> listings;
-  final List<Conversation> conversations;
-  final void Function(BuildContext, Listing) onOpenListing;
-
-  @override
-  State<MessagesScreen> createState() => _MessagesScreenState();
-}
-
-class _MessagesScreenState extends State<MessagesScreen> {
-  Future<void> _openConversation(
-    Listing listing,
-    Conversation conversation,
-  ) async {
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (context) => ConversationScreen(
-          listing: listing,
-          conversation: conversation,
-          onOpenListing: widget.onOpenListing,
-        ),
-      ),
-    );
-    if (mounted) {
-      setState(() {});
-    }
-  }
-
-  void _refresh() {
-    setState(() {});
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(content: Text('Conversations refreshed.')));
-  }
+  final Future<void> Function(BuildContext, Listing) onOpenListing;
 
   @override
   Widget build(BuildContext context) {
-    final listingsById = {
-      for (final listing in widget.listings) listing.id: listing,
-    };
-    final availableConversations = widget.conversations
-        .where(
-          (conversation) => listingsById.containsKey(conversation.listingId),
-        )
-        .toList();
-
+    final market = context.watch<MarketState>();
+    final conversations = market.conversations;
     return MarketPage(
       title: 'Messages',
-      actions: [TextButton(onPressed: _refresh, child: const Text('Refresh'))],
-      child: availableConversations.isEmpty
-          ? ListView(
-              children: [
-                const EmptyState(message: 'No conversations yet.'),
-                const SizedBox(height: AppSpacing.large),
-                OutlinedButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('Browse listings'),
-                ),
-              ],
+      child: market.conversationError || conversations == null
+          ? DataStatus(
+              message: market.conversationError
+                  ? 'Could not load conversations.'
+                  : 'Loading conversations',
+              retry: market.conversationError
+                  ? market.retryConversations
+                  : null,
             )
-          : ListView.builder(
-              itemCount: availableConversations.length + 1,
+          : conversations.isEmpty
+          ? const EmptyState(message: 'No conversations yet.')
+          : ListView.separated(
+              itemCount: conversations.length,
+              separatorBuilder: (_, _) =>
+                  const SizedBox(height: AppSpacing.medium),
               itemBuilder: (context, index) {
-                if (index == 0) {
-                  return const Padding(
-                    padding: EdgeInsets.only(bottom: AppSpacing.large),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('CAMPUS INBOX', style: AppText.eyebrow),
-                        SizedBox(height: AppSpacing.small),
-                        Text('Your conversations', style: AppText.heading),
-                      ],
+                final thread = conversations[index];
+                final listing = market.listing(thread.listingId);
+                return Card(
+                  child: ListTile(
+                    leading: ListingImage(
+                      source:
+                          listing?.photos.firstOrNull ?? thread.listingPhoto,
+                      width: 53,
+                      height: 53,
                     ),
-                  );
-                }
-                final conversation = availableConversations[index - 1];
-                final listing = listingsById[conversation.listingId]!;
-                final latestMessage = conversation.messages.isEmpty
-                    ? 'Start a conversation.'
-                    : conversation.messages.last.text;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: AppSpacing.medium),
-                  child: Material(
-                    color: AppColors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20),
-                      side: const BorderSide(color: AppColors.line),
+                    title: Text(thread.otherName(market.user.id)),
+                    subtitle: Text(
+                      '${listing?.title ?? thread.listingTitle}\n${thread.lastMessage.isEmpty ? 'Start a conversation.' : thread.lastMessage}',
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Semantics(
-                      button: true,
-                      child: InkWell(
-                        onTap: () => _openConversation(listing, conversation),
-                        child: Padding(
-                          padding: const EdgeInsets.all(AppSpacing.medium),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              ListingImage(
-                                source:
-                                    listing.photos
-                                        .where(
-                                          (photo) =>
-                                              photo.startsWith('assets/'),
-                                        )
-                                        .firstOrNull ??
-                                    '',
-                                width: 53,
-                                height: 53,
-                                borderRadius: 13,
-                              ),
-                              const SizedBox(width: AppSpacing.medium),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      listing.seller,
-                                      style: Theme.of(
-                                        context,
-                                      ).textTheme.titleMedium,
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Text(listing.title, style: AppText.note),
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      latestMessage,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    const SizedBox(height: AppSpacing.small),
-                                    const Text(
-                                      'Open conversation',
-                                      style: TextStyle(
-                                        color: AppColors.navy,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const Icon(
-                                Icons.chevron_right_rounded,
-                                color: AppColors.navy,
-                              ),
-                            ],
-                          ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => Navigator.push<void>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ConversationScreen(
+                          conversation: thread,
+                          onOpenListing: onOpenListing,
                         ),
                       ),
                     ),
@@ -193,14 +72,12 @@ class _MessagesScreenState extends State<MessagesScreen> {
 class ConversationScreen extends StatefulWidget {
   const ConversationScreen({
     super.key,
-    required this.listing,
     required this.conversation,
     required this.onOpenListing,
   });
 
-  final Listing listing;
   final Conversation conversation;
-  final void Function(BuildContext, Listing) onOpenListing;
+  final Future<void> Function(BuildContext, Listing) onOpenListing;
 
   @override
   State<ConversationScreen> createState() => _ConversationScreenState();
@@ -208,101 +85,114 @@ class ConversationScreen extends StatefulWidget {
 
 class _ConversationScreenState extends State<ConversationScreen> {
   final _messageController = TextEditingController();
-  final _scrollController = ScrollController();
+  late Stream<List<ChatMessage>> _messages;
+  bool _sending = false;
   String? _messageError;
 
   @override
   void initState() {
     super.initState();
-    _scrollToLatest(animate: false);
+    _messages = context.read<MarketState>().watchMessages(
+      widget.conversation.id,
+    );
   }
+
+  void _retry() => setState(() {
+    _messages = context.read<MarketState>().watchMessages(
+      widget.conversation.id,
+    );
+  });
 
   @override
   void dispose() {
     _messageController.dispose();
-    _scrollController.dispose();
     super.dispose();
   }
 
-  void _send() {
-    final message = _messageController.text.trim();
-    if (message.isEmpty) {
+  Future<void> _send() async {
+    if (_sending) return;
+    final text = _messageController.text.trim();
+    if (text.isEmpty) {
       setState(() => _messageError = 'Enter a message.');
       return;
     }
-    final now = DateTime.now();
-    final hour = now.hour.toString().padLeft(2, '0');
-    final minute = now.minute.toString().padLeft(2, '0');
     setState(() {
-      widget.conversation.messages.add(
-        ChatMessage(text: message, fromMe: true, time: '$hour:$minute'),
-      );
+      _sending = true;
       _messageError = null;
     });
-    _messageController.clear();
-    _scrollToLatest();
-  }
-
-  void _scrollToLatest({bool animate = true}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
-      final latest = _scrollController.position.maxScrollExtent;
-      if (!animate || MediaQuery.disableAnimationsOf(context)) {
-        _scrollController.jumpTo(latest);
-      } else {
-        _scrollController.animateTo(
-          latest,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-        );
-      }
-    });
-  }
-
-  void _refresh() {
-    setState(() {});
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(content: Text('Conversation refreshed.')));
+    try {
+      await context.read<MarketState>().sendMessage(widget.conversation, text);
+      if (mounted) _messageController.clear();
+    } catch (_) {
+      if (mounted) setState(() => _messageError = 'Could not send. Try again.');
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final market = context.watch<MarketState>();
+    final thread = widget.conversation;
+    final listing = market.listing(thread.listingId);
+    final otherName = thread.otherName(market.user.id);
     return MarketPage(
-      title: widget.listing.seller,
-      actions: [TextButton(onPressed: _refresh, child: const Text('Refresh'))],
+      title: otherName,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          Card(
+            child: ListTile(
+              title: Text(listing?.title ?? thread.listingTitle),
+              subtitle: listing == null
+                  ? const Text('Listing unavailable')
+                  : null,
+              onTap: listing == null
+                  ? null
+                  : () => widget.onOpenListing(context, listing),
+            ),
+          ),
           Expanded(
-            child: ListView.builder(
-              controller: _scrollController,
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              itemCount: widget.conversation.messages.length + 1,
-              itemBuilder: (context, index) {
-                if (index == 0) {
-                  return Column(
-                    children: [
-                      ListingCard(
-                        listing: widget.listing,
-                        onTap: () =>
-                            widget.onOpenListing(context, widget.listing),
-                      ),
-                      const SizedBox(height: AppSpacing.large),
-                      if (widget.conversation.messages.isEmpty)
-                        const EmptyState(
-                          icon: Icons.chat_bubble_outline_rounded,
-                          message: 'Start a conversation about this listing.',
-                        ),
-                    ],
+            child: StreamBuilder<List<ChatMessage>>(
+              key: ObjectKey(_messages),
+              stream: _messages,
+              builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return DataStatus(
+                    message: 'Could not load messages.',
+                    retry: _retry,
                   );
                 }
-                return _MessageBubble(
-                  message: widget.conversation.messages[index - 1],
-                  seller: widget.listing.seller,
+                final messages = snapshot.data;
+                if (messages == null) {
+                  return const DataStatus(message: 'Loading messages');
+                }
+                if (messages.isEmpty) {
+                  return const Center(
+                    child: EmptyState(
+                      icon: Icons.chat_bubble_outline_rounded,
+                      message: 'Start a conversation about this listing.',
+                    ),
+                  );
+                }
+                return ListView.builder(
+                  reverse: true,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  itemCount: messages.length,
+                  itemBuilder: (context, index) {
+                    final message = messages[messages.length - 1 - index];
+                    return _MessageBubble(
+                      message: message,
+                      otherName: otherName,
+                      fromMe: message.senderId == market.user.id,
+                    );
+                  },
                 );
               },
             ),
           ),
+          if (_sending) const LinearProgressIndicator(),
           const Divider(color: AppColors.line, height: 20),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -310,12 +200,14 @@ class _ConversationScreenState extends State<ConversationScreen> {
               Expanded(
                 child: TextField(
                   controller: _messageController,
+                  enabled: !_sending,
                   decoration: InputDecoration(
                     labelText: 'Message',
                     errorText: _messageError,
                   ),
                   minLines: 1,
                   maxLines: 3,
+                  maxLength: 1000,
                   textCapitalization: TextCapitalization.sentences,
                   textInputAction: TextInputAction.send,
                   onChanged: (_) {
@@ -327,7 +219,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
                 ),
               ),
               const SizedBox(width: AppSpacing.small),
-              ElevatedButton(onPressed: _send, child: const Text('Send')),
+              ElevatedButton(
+                onPressed: _sending ? null : _send,
+                child: const Text('Send'),
+              ),
             ],
           ),
         ],
@@ -337,31 +232,29 @@ class _ConversationScreenState extends State<ConversationScreen> {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, required this.seller});
+  const _MessageBubble({
+    required this.message,
+    required this.otherName,
+    required this.fromMe,
+  });
 
   final ChatMessage message;
-  final String seller;
+  final String otherName;
+  final bool fromMe;
 
   @override
   Widget build(BuildContext context) {
-    final sender = message.fromMe ? 'You' : seller;
+    final sender = fromMe ? 'You' : otherName;
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.medium),
       child: FractionallySizedBox(
-        widthFactor: 0.86,
-        alignment: message.fromMe
-            ? Alignment.centerRight
-            : Alignment.centerLeft,
+        widthFactor: .86,
+        alignment: fromMe ? Alignment.centerRight : Alignment.centerLeft,
         child: DecoratedBox(
           decoration: BoxDecoration(
-            color: message.fromMe ? AppColors.navy : AppColors.white,
-            border: message.fromMe ? null : Border.all(color: AppColors.line),
-            borderRadius: BorderRadius.only(
-              topLeft: const Radius.circular(19),
-              topRight: const Radius.circular(19),
-              bottomLeft: Radius.circular(message.fromMe ? 19 : 5),
-              bottomRight: Radius.circular(message.fromMe ? 5 : 19),
-            ),
+            color: fromMe ? AppColors.navy : AppColors.white,
+            border: fromMe ? null : Border.all(color: AppColors.line),
+            borderRadius: BorderRadius.circular(19),
           ),
           child: Padding(
             padding: const EdgeInsets.all(AppSpacing.medium),
@@ -371,14 +264,14 @@ class _MessageBubble extends StatelessWidget {
                 Text(
                   message.text,
                   style: TextStyle(
-                    color: message.fromMe ? AppColors.white : AppColors.ink,
+                    color: fromMe ? AppColors.white : AppColors.ink,
                   ),
                 ),
                 const SizedBox(height: AppSpacing.small),
                 Text(
                   '$sender · ${message.time}',
                   style: AppText.note.copyWith(
-                    color: message.fromMe ? AppColors.soft : AppColors.muted,
+                    color: fromMe ? AppColors.soft : AppColors.muted,
                   ),
                 ),
               ],

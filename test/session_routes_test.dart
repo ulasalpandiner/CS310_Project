@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:campus_market/main.dart';
+import 'package:campus_market/models/chat.dart';
 import 'package:campus_market/models/listing.dart';
 import 'package:campus_market/models/market_user.dart';
 import 'package:campus_market/services/auth_service.dart';
@@ -25,6 +26,10 @@ class _Market extends Fake implements MarketService {
 
   @override
   Future<void> saveProfile(MarketUser user) async => profileIds.add(user.id);
+
+  @override
+  Stream<List<Conversation>> watchConversations(String viewerId) =>
+      Stream.value(const <Conversation>[]);
 
   @override
   Stream<List<Listing>> watchListings(String viewerId) => Stream.value([]);

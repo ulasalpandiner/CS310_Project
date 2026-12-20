@@ -1,12 +1,16 @@
 import 'dart:async';
 
 import 'package:campus_market/main.dart';
+import 'package:campus_market/models/chat.dart';
 import 'package:campus_market/models/listing.dart';
 import 'package:campus_market/models/market_user.dart';
+import 'package:campus_market/screens/messages_screen.dart';
 import 'package:campus_market/services/auth_service.dart';
 import 'package:campus_market/services/market_service.dart';
+import 'package:campus_market/state/market_state.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 
 const _user = MarketUser(
   id: 'widget-test-user',
@@ -34,6 +38,10 @@ class _TestMarket extends Fake implements MarketService {
 
   final changes = StreamController<List<Listing>>.broadcast();
   Listing? created;
+
+  @override
+  Stream<List<Conversation>> watchConversations(String viewerId) =>
+      Stream.value(const <Conversation>[]);
 
   @override
   final bool canUploadPhotos;
@@ -92,7 +100,65 @@ Listing _listing({bool sold = false}) => Listing(
   photos: const [],
 );
 
+class _RetryMarket extends _TestMarket {
+  _RetryMarket() : super(canUploadPhotos: false);
+
+  final attempts = <String>[];
+
+  @override
+  Stream<List<ChatMessage>> watchMessages(String conversationId) =>
+      Stream.value(const <ChatMessage>[]);
+
+  @override
+  Future<void> sendMessage(
+    Conversation conversation, {
+    required String senderId,
+    required String text,
+  }) async {
+    attempts.add(text);
+    if (attempts.length == 1) throw StateError('Write rejected');
+  }
+}
+
 void main() {
+  testWidgets('failed send preserves the draft until retry succeeds', (
+    tester,
+  ) async {
+    final service = _RetryMarket();
+    addTearDown(service.changes.close);
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => MarketState(service, _user),
+        child: MaterialApp(
+          home: ConversationScreen(
+            conversation: Conversation.fromMap('thread', {
+              'buyerId': _user.id,
+              'sellerName': 'Seller',
+              'listingTitle': 'Campus test book',
+            }),
+            onOpenListing: (_, _) async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    final send = find.text('Send');
+    const draft = 'Can we meet at the library?';
+    await tester.enterText(field, draft);
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(find.text('Could not send. Try again.'), findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, draft);
+    expect(service.attempts, [draft]);
+
+    await tester.tap(send);
+    await tester.pumpAndSettle();
+    expect(service.attempts, [draft, draft]);
+    expect(find.text('Could not send. Try again.'), findsNothing);
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+  });
+
   for (final size in [const Size(320, 568), const Size(430, 932)]) {
     testWidgets('login validates and logout clears the session at $size', (
       tester,

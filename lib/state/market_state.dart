@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../models/chat.dart';
 import '../models/listing.dart';
 import '../models/market_user.dart';
 import '../services/market_service.dart';
@@ -9,16 +10,21 @@ import '../services/market_service.dart';
 class MarketState extends ChangeNotifier {
   MarketState(this._service, this.user) {
     retryListings();
+    retryConversations();
     unawaited(_saveProfile());
   }
 
   final MarketService _service;
   final MarketUser user;
   late StreamSubscription<List<Listing>> _listingSubscription;
+  late StreamSubscription<List<Conversation>> _conversationSubscription;
   bool _listeningToListings = false;
+  bool _listeningToConversations = false;
   bool _disposed = false;
   List<Listing>? listings;
+  List<Conversation>? conversations;
   bool listingError = false;
+  bool conversationError = false;
   bool profileError = false;
 
   bool get canUploadPhotos => _service.canUploadPhotos;
@@ -60,6 +66,29 @@ class MarketState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void retryConversations() {
+    if (_listeningToConversations) {
+      unawaited(_conversationSubscription.cancel());
+    }
+    _listeningToConversations = true;
+    conversationError = false;
+    conversations = null;
+    _conversationSubscription = _service
+        .watchConversations(user.id)
+        .listen(
+          (items) {
+            conversations = items;
+            conversationError = false;
+            notifyListeners();
+          },
+          onError: (Object error) {
+            conversationError = true;
+            notifyListeners();
+          },
+        );
+    notifyListeners();
+  }
+
   Listing? listing(String id) =>
       listings?.where((item) => item.id == id).firstOrNull;
 
@@ -72,10 +101,20 @@ class MarketState extends ChangeNotifier {
   Future<String> uploadPhoto(Uint8List bytes, String filename) =>
       _service.uploadPhoto(sellerId: user.id, bytes: bytes, filename: filename);
 
+  Future<Conversation> openConversation(Listing listing) => _service
+      .openConversation(listing, buyerId: user.id, buyerName: user.name);
+
+  Stream<List<ChatMessage>> watchMessages(String id) =>
+      _service.watchMessages(id);
+
+  Future<void> sendMessage(Conversation conversation, String text) =>
+      _service.sendMessage(conversation, senderId: user.id, text: text);
+
   @override
   void dispose() {
     _disposed = true;
     unawaited(_listingSubscription.cancel());
+    unawaited(_conversationSubscription.cancel());
     super.dispose();
   }
 }

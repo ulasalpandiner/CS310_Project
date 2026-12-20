@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 
+import '../models/chat.dart';
 import '../models/listing.dart';
 import '../models/market_user.dart';
 
@@ -23,6 +24,9 @@ class MarketService {
 
   CollectionReference<Map<String, dynamic>> get _listings =>
       _firestore.collection('listings');
+
+  CollectionReference<Map<String, dynamic>> get _conversations =>
+      _firestore.collection('conversations');
 
   CollectionReference<Map<String, dynamic>> get _users =>
       _firestore.collection('users');
@@ -148,6 +152,100 @@ class MarketService {
 
   Future<void> deleteListing(String id) =>
       _writeListing((transaction) => transaction.delete(_listings.doc(id)));
+
+  Stream<List<Conversation>> watchConversations(String viewerId) =>
+      _conversations
+          .where('participantIds', arrayContains: viewerId)
+          .snapshots(includeMetadataChanges: true)
+          .where(
+            (snapshot) =>
+                !snapshot.metadata.isFromCache &&
+                !snapshot.metadata.hasPendingWrites,
+          )
+          .map(
+            (snapshot) =>
+                snapshot.docs
+                    .map((doc) => Conversation.fromMap(doc.id, doc.data()))
+                    .toList()
+                  ..sort(
+                    (first, second) =>
+                        second.updatedAt.compareTo(first.updatedAt),
+                  ),
+          );
+
+  Stream<List<ChatMessage>> watchMessages(String conversationId) =>
+      _conversations
+          .doc(conversationId)
+          .collection('messages')
+          .orderBy('sentAt')
+          .snapshots(includeMetadataChanges: true)
+          .where(
+            (snapshot) =>
+                !snapshot.metadata.isFromCache &&
+                !snapshot.metadata.hasPendingWrites,
+          )
+          .map(
+            (snapshot) => snapshot.docs
+                .map((doc) => ChatMessage.fromMap(doc.id, doc.data()))
+                .toList(),
+          );
+
+  Future<Conversation> openConversation(
+    Listing listing, {
+    required String buyerId,
+    required String buyerName,
+  }) {
+    final reference = _conversations.doc('$buyerId~${listing.id}');
+    return _firestore.runTransaction((transaction) async {
+      final current = await transaction.get(reference);
+      final data = current.data();
+      if (data != null) return Conversation.fromMap(current.id, data);
+
+      final conversation = Conversation(
+        id: reference.id,
+        listingId: listing.id,
+        listingTitle: listing.title,
+        listingPhoto: listing.photos.firstOrNull ?? '',
+        sellerId: listing.sellerId,
+        sellerName: listing.seller,
+        buyerId: buyerId,
+        buyerName: buyerName,
+        lastMessage: '',
+        updatedAt: DateTime.now(),
+      );
+      transaction.set(reference, {
+        ...conversation.toMap(),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      return conversation;
+    });
+  }
+
+  Future<void> sendMessage(
+    Conversation conversation, {
+    required String senderId,
+    required String text,
+  }) {
+    final reference = _conversations.doc(conversation.id);
+    final message = reference.collection('messages').doc();
+    final value = ChatMessage(
+      id: message.id,
+      senderId: senderId,
+      text: text,
+      sentAt: DateTime.now(),
+    );
+    final batch = _firestore.batch();
+    batch.set(message, {
+      ...value.toMap(),
+      'sentAt': FieldValue.serverTimestamp(),
+    });
+    batch.update(reference, {
+      'lastMessage': text,
+      'lastMessageId': message.id,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+    return batch.commit();
+  }
 
   Future<String> uploadPhoto({
     required String sellerId,

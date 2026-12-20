@@ -49,5 +49,62 @@ service cloud.firestore {
           .hasAny(['sellerId', 'seller', 'postedAt']);
       allow delete: if campusMember() && resource.data.sellerId == request.auth.uid;
     }
+
+    match /conversations/{threadId} {
+      function isParticipant(data) {
+        return request.auth.uid in data.participantIds;
+      }
+
+      function validThread(data) {
+        let listing = get(/databases/$(database)/documents/listings/$(data.listingId)).data;
+        return data.keys().hasOnly(['listingId', 'listingTitle', 'listingPhoto',
+                                    'sellerId', 'sellerName', 'buyerId', 'buyerName',
+                                    'participantIds', 'lastMessage', 'updatedAt'])
+          && threadId == request.auth.uid + '~' + data.listingId
+          && data.buyerId == request.auth.uid
+          && data.sellerId == listing.sellerId
+          && data.sellerId != data.buyerId
+          && data.participantIds == [data.buyerId, data.sellerId]
+          && listing.isSold == false
+          && data.listingTitle == listing.title
+          && data.listingPhoto == (listing.photos.size() == 0 ? '' : listing.photos[0])
+          && data.sellerName == listing.seller
+          && textWithin(data.buyerName, 120)
+          && data.lastMessage == '' && data.updatedAt == request.time;
+      }
+
+      function matchesMessage(data) {
+        let message = getAfter(/databases/$(database)/documents/conversations/$(threadId)/messages/$(data.lastMessageId)).data;
+        return message.senderId == request.auth.uid
+          && message.sentAt == request.time
+          && message.text == data.lastMessage;
+      }
+
+      allow get: if campusMember() && (
+        (resource != null && isParticipant(resource.data))
+        || (resource == null && threadId.matches(request.auth.uid + '~[^/]+'))
+      );
+      allow list: if campusMember() && isParticipant(resource.data);
+      allow create: if campusMember() && validThread(request.resource.data);
+      allow update: if campusMember() && isParticipant(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['lastMessage', 'lastMessageId', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && matchesMessage(request.resource.data);
+
+      match /messages/{messageId} {
+        function threadPath() {
+          return /databases/$(database)/documents/conversations/$(threadId);
+        }
+
+        allow read: if campusMember() && isParticipant(get(threadPath()).data);
+        allow create: if campusMember() && isParticipant(get(threadPath()).data)
+          && request.resource.data.keys().hasOnly(['senderId', 'text', 'sentAt'])
+          && request.resource.data.senderId == request.auth.uid
+          && textWithin(request.resource.data.text, 1000)
+          && request.resource.data.sentAt == request.time
+          && getAfter(threadPath()).data.lastMessageId == messageId;
+      }
+    }
   }
 }

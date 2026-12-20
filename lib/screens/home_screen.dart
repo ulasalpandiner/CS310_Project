@@ -23,7 +23,7 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final _listingSection = GlobalKey();
   bool _loggingOut = false;
-  final List<Conversation> _conversations = [];
+  bool _openingConversation = false;
   String _category = 'All items';
 
   Future<void> _logout() async {
@@ -50,25 +50,36 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
 
-  void _openConversation(BuildContext context, Listing listing) {
-    var index = _conversations.indexWhere(
-      (item) => item.listingId == listing.id,
-    );
-    if (index == -1) {
-      _conversations.add(Conversation(listingId: listing.id, messages: []));
-      index = _conversations.length - 1;
-    }
-    final conversation = _conversations[index];
-    Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (context) => ConversationScreen(
-          listing: listing,
-          conversation: conversation,
-          onOpenListing: _openListing,
+  Future<void> _openConversation(
+    BuildContext routeContext,
+    Listing listing,
+  ) async {
+    if (_openingConversation) return;
+    _openingConversation = true;
+    try {
+      final conversation = await routeContext
+          .read<MarketState>()
+          .openConversation(listing);
+      if (!routeContext.mounted) return;
+      await Navigator.push<void>(
+        routeContext,
+        MaterialPageRoute(
+          builder: (_) => ConversationScreen(
+            conversation: conversation,
+            onOpenListing: _openListing,
+          ),
         ),
-      ),
-    );
+      );
+    } catch (_) {
+      if (routeContext.mounted) {
+        marketFeedback(
+          routeContext,
+          'Could not open the conversation. Try again.',
+        );
+      }
+    } finally {
+      _openingConversation = false;
+    }
   }
 
   Future<bool> _createListing(BuildContext context) async {
@@ -120,12 +131,10 @@ class _HomeScreenState extends State<HomeScreen> {
     (items) => SearchScreen(listings: items, onOpenListing: _openListing),
   );
 
-  void _openMessages() => _openWithListings(
-    'Messages',
-    (items) => MessagesScreen(
-      listings: items,
-      conversations: _conversations,
-      onOpenListing: _openListing,
+  void _openMessages() => Navigator.push<void>(
+    context,
+    MaterialPageRoute(
+      builder: (_) => MessagesScreen(onOpenListing: _openListing),
     ),
   );
 
