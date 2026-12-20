@@ -19,6 +19,8 @@ class MarketService {
   final FirebaseStorage? _storage;
   final Duration _initialReadTimeout;
   static const _writeTimeout = Duration(seconds: 15);
+  // One unconfirmed draft per sender and conversation. Never store it on disk.
+  final _pendingMessages = <(String, String), ChatMessage>{};
 
   bool get canUploadPhotos => _storage != null;
 
@@ -154,41 +156,29 @@ class MarketService {
       _writeListing((transaction) => transaction.delete(_listings.doc(id)));
 
   Stream<List<Conversation>> watchConversations(String viewerId) =>
-      _conversations
-          .where('participantIds', arrayContains: viewerId)
-          .snapshots(includeMetadataChanges: true)
-          .where(
-            (snapshot) =>
-                !snapshot.metadata.isFromCache &&
-                !snapshot.metadata.hasPendingWrites,
-          )
-          .map(
-            (snapshot) =>
-                snapshot.docs
-                    .map((doc) => Conversation.fromMap(doc.id, doc.data()))
-                    .toList()
-                  ..sort(
-                    (first, second) =>
-                        second.updatedAt.compareTo(first.updatedAt),
-                  ),
-          );
+      _serverSnapshots(
+        _conversations.where('participantIds', arrayContains: viewerId),
+      ).map(
+        (snapshot) =>
+            snapshot.docs
+                .map((doc) => Conversation.fromMap(doc.id, doc.data()))
+                .toList()
+              ..sort(
+                (first, second) => second.updatedAt.compareTo(first.updatedAt),
+              ),
+      );
 
   Stream<List<ChatMessage>> watchMessages(String conversationId) =>
-      _conversations
-          .doc(conversationId)
-          .collection('messages')
-          .orderBy('sentAt')
-          .snapshots(includeMetadataChanges: true)
-          .where(
-            (snapshot) =>
-                !snapshot.metadata.isFromCache &&
-                !snapshot.metadata.hasPendingWrites,
-          )
-          .map(
-            (snapshot) => snapshot.docs
-                .map((doc) => ChatMessage.fromMap(doc.id, doc.data()))
-                .toList(),
-          );
+      _serverSnapshots(
+        _conversations
+            .doc(conversationId)
+            .collection('messages')
+            .orderBy('sentAt'),
+      ).map(
+        (snapshot) => snapshot.docs
+            .map((doc) => ChatMessage.fromMap(doc.id, doc.data()))
+            .toList(),
+      );
 
   Future<Conversation> openConversation(
     Listing listing, {
@@ -196,55 +186,76 @@ class MarketService {
     required String buyerName,
   }) {
     final reference = _conversations.doc('$buyerId~${listing.id}');
-    return _firestore.runTransaction((transaction) async {
-      final current = await transaction.get(reference);
-      final data = current.data();
-      if (data != null) return Conversation.fromMap(current.id, data);
+    return _firestore
+        .runTransaction<Conversation>((transaction) async {
+          final current = await transaction.get(reference);
+          final data = current.data();
+          if (data != null) return Conversation.fromMap(current.id, data);
 
-      final conversation = Conversation(
-        id: reference.id,
-        listingId: listing.id,
-        listingTitle: listing.title,
-        listingPhoto: listing.photos.firstOrNull ?? '',
-        sellerId: listing.sellerId,
-        sellerName: listing.seller,
-        buyerId: buyerId,
-        buyerName: buyerName,
-        lastMessage: '',
-        updatedAt: DateTime.now(),
-      );
-      transaction.set(reference, {
-        ...conversation.toMap(),
-        'updatedAt': FieldValue.serverTimestamp(),
-      });
-      return conversation;
-    });
+          final conversation = Conversation(
+            id: reference.id,
+            listingId: listing.id,
+            listingTitle: listing.title,
+            listingPhoto: listing.photos.firstOrNull ?? '',
+            sellerId: listing.sellerId,
+            sellerName: listing.seller,
+            buyerId: buyerId,
+            buyerName: buyerName,
+            lastMessage: '',
+            updatedAt: DateTime.now(),
+          );
+          transaction.set(reference, {
+            ...conversation.toMap(),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+          return conversation;
+        }, timeout: _writeTimeout)
+        .timeout(_writeTimeout);
   }
 
   Future<void> sendMessage(
     Conversation conversation, {
     required String senderId,
     required String text,
-  }) {
+  }) async {
     final reference = _conversations.doc(conversation.id);
-    final message = reference.collection('messages').doc();
-    final value = ChatMessage(
-      id: message.id,
-      senderId: senderId,
-      text: text,
-      sentAt: DateTime.now(),
-    );
-    final batch = _firestore.batch();
-    batch.set(message, {
-      ...value.toMap(),
-      'sentAt': FieldValue.serverTimestamp(),
-    });
-    batch.update(reference, {
-      'lastMessage': text,
-      'lastMessageId': message.id,
-      'updatedAt': FieldValue.serverTimestamp(),
-    });
-    return batch.commit();
+    final key = (senderId, conversation.id);
+    final pending = _pendingMessages[key];
+    final messages = reference.collection('messages');
+    final draft = pending != null && pending.text == text
+        ? pending
+        : ChatMessage(
+            id: messages.doc().id,
+            senderId: senderId,
+            text: text,
+            sentAt: DateTime.now(),
+          );
+    _pendingMessages[key] = draft;
+    final message = messages.doc(draft.id);
+
+    // A lost acknowledgement does not mean the write failed. Retry with the
+    // same ID and leave the latest inbox preview alone if it already arrived.
+    await _firestore
+        .runTransaction<void>((transaction) async {
+          final saved = (await transaction.get(message)).data();
+          if (saved != null) {
+            if (saved['senderId'] != senderId || saved['text'] != text) {
+              throw StateError('Unexpected message at this ID.');
+            }
+            return;
+          }
+          transaction.set(message, {
+            ...draft.toMap(),
+            'sentAt': FieldValue.serverTimestamp(),
+          });
+          transaction.update(reference, {
+            'lastMessage': text,
+            'lastMessageId': draft.id,
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
+        }, timeout: _writeTimeout)
+        .timeout(_writeTimeout);
+    if (_pendingMessages[key] == draft) _pendingMessages.remove(key);
   }
 
   Future<String> uploadPhoto({

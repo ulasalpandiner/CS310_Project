@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -123,12 +125,26 @@ class _ConversationScreenState extends State<ConversationScreen> {
     try {
       await context.read<MarketState>().sendMessage(widget.conversation, text);
       if (mounted) _messageController.clear();
+    } on TimeoutException {
+      if (mounted) {
+        setState(
+          () => _messageError = 'Send not confirmed. Retry this message.',
+        );
+      }
     } catch (_) {
       if (mounted) setState(() => _messageError = 'Could not send. Try again.');
     } finally {
       if (mounted) setState(() => _sending = false);
     }
   }
+
+  // The keyboard and a multi-line draft can leave very little vertical space.
+  Widget _status(Widget content) => Center(
+    child: SingleChildScrollView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      child: content,
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -141,15 +157,22 @@ class _ConversationScreenState extends State<ConversationScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Card(
-            child: ListTile(
-              title: Text(listing?.title ?? thread.listingTitle),
-              subtitle: listing == null
-                  ? const Text('Listing unavailable')
-                  : null,
-              onTap: listing == null
-                  ? null
-                  : () => widget.onOpenListing(context, listing),
+          Offstage(
+            offstage: MediaQuery.viewInsetsOf(context).bottom > 0,
+            child: Card(
+              child: ListTile(
+                title: Text(
+                  listing?.title ?? thread.listingTitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: listing == null
+                    ? const Text('Listing unavailable')
+                    : null,
+                onTap: listing == null
+                    ? null
+                    : () => widget.onOpenListing(context, listing),
+              ),
             ),
           ),
           Expanded(
@@ -158,18 +181,20 @@ class _ConversationScreenState extends State<ConversationScreen> {
               stream: _messages,
               builder: (context, snapshot) {
                 if (snapshot.hasError) {
-                  return DataStatus(
-                    message: 'Could not load messages.',
-                    retry: _retry,
+                  return _status(
+                    DataStatus(
+                      message: 'Could not load messages.',
+                      retry: _retry,
+                    ),
                   );
                 }
                 final messages = snapshot.data;
                 if (messages == null) {
-                  return const DataStatus(message: 'Loading messages');
+                  return _status(const DataStatus(message: 'Loading messages'));
                 }
                 if (messages.isEmpty) {
-                  return const Center(
-                    child: EmptyState(
+                  return _status(
+                    const EmptyState(
                       icon: Icons.chat_bubble_outline_rounded,
                       message: 'Start a conversation about this listing.',
                     ),
@@ -204,6 +229,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
                   decoration: InputDecoration(
                     labelText: 'Message',
                     errorText: _messageError,
+                    errorMaxLines: 3,
                   ),
                   minLines: 1,
                   maxLines: 3,

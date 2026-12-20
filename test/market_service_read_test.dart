@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:campus_market/models/chat.dart';
 import 'package:campus_market/models/listing.dart';
 import 'package:campus_market/services/market_service.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -10,19 +11,52 @@ const _deadline = Duration(seconds: 10);
 typedef _Rows = Map<String, dynamic>;
 
 class _TestFirestore extends Fake implements FirebaseFirestore {
-  final listings = _TestListings();
+  final listings = _TestCollection();
+  final conversations = _TestCollection();
+  final messages = _TestCollection();
 
   @override
   CollectionReference<_Rows> collection(String path) {
+    if (path == 'conversations') return conversations;
     expect(path, 'listings');
     return listings;
+  }
+
+  _TestFirestore() {
+    conversations.thread = _TestThread(messages);
+  }
+}
+
+// ignore: subtype_of_sealed_class
+class _TestThread extends Fake implements DocumentReference<_Rows> {
+  _TestThread(this.messages);
+  final _TestCollection messages;
+
+  @override
+  CollectionReference<_Rows> collection(String collectionPath) {
+    expect(collectionPath, 'messages');
+    return messages;
   }
 }
 
 // A test-only query supplies timed snapshots without Firebase or a device.
 // ignore: subtype_of_sealed_class
-class _TestListings extends Fake implements CollectionReference<_Rows> {
+class _TestCollection extends Fake implements CollectionReference<_Rows> {
   final events = StreamController<QuerySnapshot<_Rows>>.broadcast();
+  late final _TestThread thread;
+
+  @override
+  DocumentReference<_Rows> doc([String? path]) {
+    expect(path, 'thread');
+    return thread;
+  }
+
+  @override
+  Query<_Rows> orderBy(Object field, {bool descending = false}) {
+    expect(field, 'sentAt');
+    expect(descending, isFalse);
+    return this;
+  }
 
   @override
   Query<_Rows> where(
@@ -38,7 +72,13 @@ class _TestListings extends Fake implements CollectionReference<_Rows> {
     Iterable<Object?>? whereIn,
     Iterable<Object?>? whereNotIn,
     bool? isNull,
-  }) => this;
+  }) {
+    if (field is String) {
+      expect(field, 'participantIds');
+      expect(arrayContains, 'viewer');
+    }
+    return this;
+  }
 
   @override
   Stream<QuerySnapshot<_Rows>> snapshots({
@@ -89,6 +129,39 @@ class _TestListing extends Fake implements QueryDocumentSnapshot<_Rows> {
 }
 
 void main() {
+  testWidgets('chat reads time out and recover from server snapshots', (
+    tester,
+  ) async {
+    final firestore = _TestFirestore();
+    final market = MarketService(firestore, null);
+    final errors = <Object>[];
+    final inbox = <List<Conversation>>[];
+    final messages = <List<ChatMessage>>[];
+    final inboxSub = market
+        .watchConversations('viewer')
+        .listen(inbox.add, onError: errors.add);
+    final messagesSub = market
+        .watchMessages('thread')
+        .listen(messages.add, onError: errors.add);
+    addTearDown(firestore.conversations.events.close);
+    addTearDown(firestore.messages.events.close);
+    addTearDown(inboxSub.cancel);
+    addTearDown(messagesSub.cancel);
+
+    firestore.conversations.events.add(_TestSnapshot(isFromCache: true));
+    firestore.messages.events.add(_TestSnapshot(hasPendingWrites: true));
+    await tester.pump(_deadline);
+    expect(inbox, isEmpty);
+    expect(messages, isEmpty);
+    expect(errors, [isA<TimeoutException>(), isA<TimeoutException>()]);
+
+    firestore.conversations.events.add(_TestSnapshot());
+    firestore.messages.events.add(_TestSnapshot());
+    await tester.pump();
+    expect(inbox.single, isEmpty);
+    expect(messages.single, isEmpty);
+  });
+
   testWidgets('initial server read times out and recovers to live listings', (
     tester,
   ) async {

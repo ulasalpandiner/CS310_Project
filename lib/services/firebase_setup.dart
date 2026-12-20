@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 const _demoProject = 'demo-campusmarket-step3';
 const _cloudProject = String.fromEnvironment('FIREBASE_PROJECT_ID');
+const _authDomain = String.fromEnvironment('FIREBASE_AUTH_DOMAIN');
 const _cloudBucket = String.fromEnvironment('FIREBASE_STORAGE_BUCKET');
 
 // Mirror the shared project's text-only listing flow in a local demo.
@@ -27,7 +28,7 @@ Future<void> initializeCampusFirebase() async {
         messagingSenderId: String.fromEnvironment('FIREBASE_SENDER_ID'),
         projectId: _cloudProject,
         storageBucket: _cloudBucket == '' ? null : _cloudBucket,
-        authDomain: String.fromEnvironment('FIREBASE_AUTH_DOMAIN'),
+        authDomain: _authDomain == '' ? null : _authDomain,
       ),
     );
     return;

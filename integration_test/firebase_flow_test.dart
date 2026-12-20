@@ -66,6 +66,7 @@ void main() {
     final password = 'local-test-$stamp';
     final sellerEmail = 'seller-$stamp@sabanciuniv.edu';
     final buyerEmail = 'buyer-$stamp@sabanciuniv.edu';
+    final observerEmail = 'observer-$stamp@sabanciuniv.edu';
     final authSdk = FirebaseAuth.instance;
 
     Future<void> register(String email, String name) async {
@@ -182,8 +183,49 @@ void main() {
       market.deleteListing(listingId).timeout(_timeout),
       throwsA(denied),
     );
+    final chat = await market
+        .openConversation(buyerView, buyerId: buyerId, buyerName: 'Demo Buyer')
+        .timeout(_timeout);
+    await market
+        .sendMessage(chat, senderId: buyerId, text: 'Still available?')
+        .timeout(_timeout);
+    expect(
+      (await market
+              .watchMessages(chat.id)
+              .firstWhere((messages) => messages.isNotEmpty)
+              .timeout(_timeout))
+          .single
+          .text,
+      'Still available?',
+    );
     final textOnlyView = await listingFor(buyerId, textOnlyListingId);
     expect(textOnlyView.photos, isEmpty);
+    final textOnlyChat = await textOnlyMarket
+        .openConversation(
+          textOnlyView,
+          buyerId: buyerId,
+          buyerName: 'Demo Buyer',
+        )
+        .timeout(_timeout);
+    expect(textOnlyChat.listingPhoto, isEmpty);
+    await auth.signOut();
+
+    await register(observerEmail, 'Demo Observer');
+    final observerId = authSdk.currentUser!.uid;
+    expect(
+      await market.watchConversations(observerId).first.timeout(_timeout),
+      isEmpty,
+    );
+    await expectLater(
+      market.watchMessages(chat.id).first.timeout(_timeout),
+      throwsA(
+        isA<FirebaseException>().having(
+          (error) => error.code,
+          'code',
+          'permission-denied',
+        ),
+      ),
+    );
     await auth.signOut();
 
     await expectLater(
@@ -201,6 +243,38 @@ void main() {
     expect(authSdk.currentUser, isNull);
     await auth.signIn(email: sellerEmail, password: password).timeout(_timeout);
     expect(authSdk.currentUser?.uid, seller.id);
+    final inbox = await market
+        .watchConversations(seller.id)
+        .firstWhere((threads) => threads.any((thread) => thread.id == chat.id))
+        .timeout(_timeout);
+    expect(
+      inbox.firstWhere((thread) => thread.id == chat.id).lastMessage,
+      'Still available?',
+    );
+    await market
+        .sendMessage(chat, senderId: seller.id, text: 'Yes')
+        .timeout(_timeout);
+    final replies = await market
+        .watchMessages(chat.id)
+        .firstWhere((rows) => rows.length == 2)
+        .timeout(_timeout);
+    expect(replies.last.text, 'Yes');
+    expect(replies.last.senderId, seller.id);
+    await auth.signOut();
+    await auth.signIn(email: buyerEmail, password: password).timeout(_timeout);
+    final reopened = await market
+        .openConversation(buyerView, buyerId: buyerId, buyerName: 'Demo Buyer')
+        .timeout(_timeout);
+    expect(reopened.id, chat.id);
+    expect(reopened.lastMessage, 'Yes');
+    expect(
+      (await market.watchMessages(chat.id).first.timeout(_timeout))
+          .map((m) => m.text)
+          .toList(),
+      ['Still available?', 'Yes'],
+    );
+    await auth.signOut();
+    await auth.signIn(email: sellerEmail, password: password).timeout(_timeout);
     final restored = await listingFor(seller.id, listingId);
     expect(restored.title, edited.title);
     expect(restored.price, edited.price);

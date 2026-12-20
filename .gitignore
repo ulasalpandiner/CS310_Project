@@ -47,6 +47,7 @@ unlinked.ds
 unlinked_spec.ds
 
 # Android related
+/android/.kotlin/
 .gradle/
 **/android/captures/
 **/android/local.properties
@@ -130,3 +131,6 @@ app.*.symbols
 **/google-services.json
 **/GoogleService-Info.plist
 *firebase-adminsdk*.json
+
+# The group report contains a private grading account.
+/CS310_Group14_Step3*.pdf

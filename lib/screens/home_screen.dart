@@ -5,6 +5,7 @@ import '../models/listing.dart';
 import '../theme.dart';
 import '../state/market_state.dart';
 import '../widgets/data_status.dart';
+import '../widgets/listings_state.dart';
 import '../widgets/market_ui.dart';
 import 'listing_form_screen.dart';
 import 'listing_screens.dart';
@@ -23,8 +24,6 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final _listingSection = GlobalKey();
   bool _loggingOut = false;
-  bool _openingConversation = false;
-  String _category = 'All items';
 
   Future<void> _logout() async {
     setState(() => _loggingOut = true);
@@ -37,49 +36,65 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  void _selectCategory(String value) => setState(() => _category = value);
+  void _selectCategory(String value) =>
+      context.read<MarketState>().selectCategory(value);
 
-  Future<void> _openListing(BuildContext context, Listing listing) =>
-      Navigator.push<void>(
-        context,
-        MaterialPageRoute(
-          builder: (_) => ListingDetailsScreen(
-            listingId: listing.id,
-            onMessageSeller: _openConversation,
-          ),
-        ),
-      );
+  Future<void> _openThreadListing(BuildContext context, Listing listing) =>
+      _openListing(context, listing, fromThread: true);
 
-  Future<void> _openConversation(
-    BuildContext routeContext,
-    Listing listing,
-  ) async {
-    if (_openingConversation) return;
-    _openingConversation = true;
-    try {
-      final conversation = await routeContext
-          .read<MarketState>()
-          .openConversation(listing);
-      if (!routeContext.mounted) return;
-      await Navigator.push<void>(
-        routeContext,
-        MaterialPageRoute(
-          builder: (_) => ConversationScreen(
-            conversation: conversation,
-            onOpenListing: _openListing,
-          ),
-        ),
-      );
-    } catch (_) {
-      if (routeContext.mounted) {
-        marketFeedback(
-          routeContext,
-          'Could not open the conversation. Try again.',
-        );
+  Future<void> _openListing(
+    BuildContext context,
+    Listing listing, {
+    bool fromThread = false,
+  }) async {
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    var openingConversation = false;
+
+    Future<void> messageSeller(BuildContext details, Listing item) async {
+      final route = ModalRoute.of(details);
+      if (openingConversation || route == null || !route.isCurrent) return;
+      if (fromThread) {
+        // The existing chat and its unsent draft are directly below this page.
+        Navigator.pop(details);
+        return;
       }
-    } finally {
-      _openingConversation = false;
+
+      openingConversation = true;
+      try {
+        final conversation = await details.read<MarketState>().openConversation(
+          item,
+        );
+        if (!details.mounted || !route.isCurrent) return;
+        await Navigator.push<void>(
+          details,
+          MaterialPageRoute(
+            builder: (_) => ConversationScreen(
+              conversation: conversation,
+              onOpenListing: _openThreadListing,
+            ),
+          ),
+        );
+      } catch (_) {
+        if (details.mounted && route.isCurrent) {
+          marketFeedback(
+            details,
+            'Could not open the conversation. Try again.',
+          );
+        }
+      } finally {
+        openingConversation = false;
+      }
     }
+
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ListingDetailsScreen(
+          listingId: listing.id,
+          onMessageSeller: messageSeller,
+        ),
+      ),
+    );
   }
 
   Future<bool> _createListing(BuildContext context) async {
@@ -102,39 +117,17 @@ class _HomeScreenState extends State<HomeScreen> {
     ),
   );
 
-  void _openWithListings(String title, Widget Function(List<Listing>) screen) {
-    Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (context) {
-          final market = context.watch<MarketState>();
-          final listings = market.listings;
-          if (market.listingError || listings == null) {
-            return MarketPage(
-              title: title,
-              child: DataStatus(
-                message: market.listingError
-                    ? 'Could not load listings.'
-                    : 'Loading listings',
-                retry: market.listingError ? market.retryListings : null,
-              ),
-            );
-          }
-          return screen(listings);
-        },
-      ),
-    );
-  }
-
-  void _openSearch() => _openWithListings(
-    'Search',
-    (items) => SearchScreen(listings: items, onOpenListing: _openListing),
+  void _openSearch() => Navigator.push<void>(
+    context,
+    MaterialPageRoute(
+      builder: (_) => SearchScreen(onOpenListing: _openListing),
+    ),
   );
 
   void _openMessages() => Navigator.push<void>(
     context,
     MaterialPageRoute(
-      builder: (_) => MessagesScreen(onOpenListing: _openListing),
+      builder: (_) => MessagesScreen(onOpenListing: _openThreadListing),
     ),
   );
 
@@ -152,17 +145,18 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final market = context.watch<MarketState>();
-    final activeListings = (market.listings ?? const <Listing>[])
-        .where(
-          (item) =>
-              !item.isSold &&
-              (_category == 'All items' || item.category == _category),
-        )
-        .toList();
+    final activeListings = market.search();
+    final category = market.category;
 
     return MarketPage(
       title: 'CampusMarket',
       actions: [
+        if (demoStatesEnabled) const ListingsRehearsalMenu(),
+        IconButton(
+          tooltip: 'Refresh listings',
+          onPressed: market.feedLoading ? null : market.refreshFeed,
+          icon: const Icon(Icons.refresh_rounded),
+        ),
         IconButton(
           tooltip: 'Log out',
           onPressed: _loggingOut ? null : _logout,
@@ -208,27 +202,31 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                           child: ChoiceChip(
                             label: Text(category),
-                            selected: _category == category,
+                            selected: market.category == category,
                             materialTapTargetSize: MaterialTapTargetSize.padded,
-                            onSelected: (_) => _selectCategory(category),
+                            onSelected: market.categoryRestoring
+                                ? null
+                                : (_) => _selectCategory(category),
                           ),
                         ),
                     ],
                   ),
                 ),
+                const CategorySaveNotice(),
                 const SizedBox(height: AppSpacing.medium),
                 Semantics(
                   key: _listingSection,
                   header: true,
                   child: const Text('Active on campus', style: AppText.heading),
                 ),
-                Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    '${activeListings.length} ${activeListings.length == 1 ? 'listing' : 'listings'}',
-                    style: AppText.note,
+                if (market.feedReady)
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      '${activeListings.length} ${activeListings.length == 1 ? 'listing' : 'listings'}',
+                      style: AppText.note,
+                    ),
                   ),
-                ),
                 const SizedBox(height: AppSpacing.medium),
               ],
             ),
@@ -240,26 +238,19 @@ class _HomeScreenState extends State<HomeScreen> {
                 retry: market.retryProfile,
               ),
             ),
-          if (market.listingError || market.listings == null)
-            SliverToBoxAdapter(
-              child: DataStatus(
-                message: market.listingError
-                    ? 'Could not load listings.'
-                    : 'Loading listings',
-                retry: market.listingError ? market.retryListings : null,
-              ),
-            )
+          if (!market.feedReady)
+            const SliverToBoxAdapter(child: ListingsState())
           else if (activeListings.isEmpty)
             SliverToBoxAdapter(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   EmptyState(
-                    message: _category == 'All items'
+                    message: category == MarketState.allItems
                         ? 'No active listings yet.'
-                        : 'No active listings in $_category.',
+                        : 'No active listings in $category.',
                   ),
-                  if (_category != 'All items')
+                  if (category != MarketState.allItems)
                     TextButton(
                       onPressed: () => _selectCategory('All items'),
                       child: const Text('Browse all items'),

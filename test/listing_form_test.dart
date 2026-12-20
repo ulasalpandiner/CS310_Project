@@ -1,3 +1,5 @@
+import 'support/market_fakes.dart';
+
 import 'dart:async';
 
 import 'package:campus_market/models/chat.dart';
@@ -96,7 +98,11 @@ Future<_ListingService> _newDraft(WidgetTester tester) async {
   addTearDown(service.changes.close);
   await tester.pumpWidget(
     ChangeNotifierProvider(
-      create: (_) => MarketState(service, _seller),
+      create: (_) => MarketState(
+        service,
+        _seller,
+        categoryPreferences: MemoryCategoryPreferences(),
+      ),
       child: MaterialApp(home: HomeScreen(onLogout: () async {})),
     ),
   );

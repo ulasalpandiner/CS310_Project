@@ -1,38 +1,25 @@
 # CampusMarket | CS310 Group 14
 
-## Step 3 · Authentication and seller listings
+## Step 3 · Data integration and core functionality
 
-This branch connects the Step 2.2 account screens and listing forms to
-Firebase Authentication, Cloud Firestore and optional Firebase Storage.
-Verified campus members can browse active listings and manage their own
-items. Home reflects changes through Provider. Search retains the Step 2.2
-interface, and Messages still uses the local Step 2.2 demo.
+Verified Sabancı University members can publish and manage listings, search
+active items and message sellers. The default Android demo uses local Firebase
+emulators with photo uploads. The shared Spark project supports text listings
+and chat. **Use the shared setup below for the TA account in the SUCourse PDF.**
 
-Firebase preserves the signed-in session and Firestore stores the listings.
-The Home category filter lasts only for the current session in this branch.
-The final group version must also save and restore a user setting with
-Shared Preferences. The Home and Search contribution covers that requirement
-by remembering the selected category for each user.
-
-**Keep these rules local.** This branch covers user profiles, listings and
-listing photos. Its Firestore rules omit conversations and messages.
-Deploying them on their own to the shared project would block chat access.
-Merge and test the complete group rules before any deployment.
-
-### Run on an Android emulator
+### Run the local demo
 
 Use **Flutter 3.47.9 stable**, **Dart 3.13.7**, **Java 21 or newer** and the
-[Firebase CLI](https://firebase.google.com/docs/cli). Start an Android virtual
-device in Android Studio. Open two terminals at the repository root.
+[Firebase CLI](https://firebase.google.com/docs/cli). Start an Android emulator
+in Android Studio and open two terminals at the project root.
 
-In the first terminal, start the local Firebase emulators. The checked-in
-configuration works without cloud credentials or a billing account.
+In the first terminal, start the local services and keep them running.
 
 ```sh
 firebase emulators:start --project demo-campusmarket-step3 --only auth,firestore,storage --export-on-exit=./firebase-export
 ```
 
-In the second terminal, start the Flutter app in debug mode.
+In the second terminal, run the app in debug mode.
 
 ```sh
 flutter pub get
@@ -40,88 +27,95 @@ flutter devices
 flutter run
 ```
 
-If several devices appear, add `-d` and the Android emulator ID to the run
-command. Keep the Firebase emulators running. The app reaches the host via
-`10.0.2.2` on ports 9099 (Auth), 8180 (Firestore) and 9199 (Storage).
-Inspect local data in the [Emulator UI](http://127.0.0.1:4000). A graceful
-stop saves emulator data to `firebase-export`. On subsequent starts, add
-`--import=./firebase-export` to the Firebase command to restore that data.
+If several devices are connected, append `-d` and the Android emulator ID.
+The Android app uses `10.0.2.2` to reach Auth on port 9099, Firestore on 8180
+and Storage on 9199. Inspect records in the [Emulator UI](http://127.0.0.1:4000).
+A graceful shutdown exports the local data. Add `--import=./firebase-export`
+to the Firebase command on later runs to restore it.
 
-For a local rehearsal without photos, use
-`flutter run --dart-define=TEXT_ONLY_DEMO=true`. In the default local mode,
-add a sample image from `assets/images/` to the Android gallery before
-creating a listing.
+Create two local accounts for a seller and buyer. For each one, use a made-up
+address ending in `@sabanciuniv.edu`, open the Auth emulator's verification
+link on the host and tap **I have verified my email** in the app. Copy a
+sample photo from `assets/images/` to the Android gallery for the seller.
+To rehearse without photos locally, use `flutter run --dart-define=TEXT_ONLY_DEMO=true`.
 
-### Try the seller workflow
+### Use the shared Spark project for grading
 
-1. Select **Create an account**. Use a made-up address ending in
-   `@sabanciuniv.edu` for the local demo. Open the verification link printed
-   by the Auth emulator on the host, then tap **I have verified my email**.
-2. Log out and try an incorrect password. Check the error message, sign in
-   again and open **+ Sell**.
-3. Enter the title, price, description, category and condition. Use a positive
-   price with at most two decimal places, such as `125,50`. Add a photo when
-   enabled. Select **Publish listing** and confirm **Publish**.
-4. In **My listings**, edit the price and confirm **Save**. Check Home, then
-   close and reopen the app without clearing Android app data. The verified
-   session and the updated listing should still be available.
-5. Mark the item sold. It leaves the active feed and stays in **My listings**.
-   Delete it and check that the record disappears. Log out and press Back to
-   verify that protected screens stay closed.
-
-### Data flow
-
-- `AuthService` exposes the Firebase session as a stream of `MarketUser`
-  objects. The app routes users to login, email verification or Home.
-  A verified session saves the profile at `users/{uid}`.
-- `MarketService` maps Firestore documents from `listings/{listingId}` to
-  `Listing` objects. `MarketState` listens to the listing stream and notifies
-  Provider consumers. The seller UID determines ownership. Only the seller
-  can edit, mark sold or delete an item.
-- Listing writes use online transactions. If confirmation takes longer than
-  15 seconds, check **My listings** before retrying. The write may still
-  complete. The form keeps the inputs and reuses the same document ID.
-- Storage holds the uploaded images. Removing a photo from a draft or deleting
-  a listing leaves the uploaded file in Storage. Use non-sensitive sample
-  images because anyone with a download link can view them.
-
-### Optional shared Firebase setup
-
-Use a separate Android emulator for the shared project. It needs the Android
-app `edu.sabanci.campus_market`, Email/Password authentication, the default
-Firestore database and the group's complete security rules. For the Spark
-setup, leave `FIREBASE_STORAGE_BUCKET` unset to use text-only listings.
-Obtain the client settings from the project owner and replace the placeholders
-in a local `firebase-local.json` file at the repository root.
-
-```json
-{
-  "FIREBASE_PROJECT_ID": "your-project-id",
-  "FIREBASE_API_KEY": "your-client-api-key",
-  "FIREBASE_APP_ID": "your-android-app-id",
-  "FIREBASE_SENDER_ID": "your-project-number"
-}
-```
+The shared TA account only works with the cloud configuration. Use a separate
+Android emulator. Save the client configuration from the private SUCourse PDF
+as `firebase-local.json` outside the repository, for example in its parent
+directory. Leave `FIREBASE_STORAGE_BUCKET` unset. Run from the project root.
 
 ```sh
-flutter run --dart-define-from-file=firebase-local.json
+flutter pub get
+flutter run --dart-define-from-file=../firebase-local.json
 ```
 
-Use an accessible university email address for cloud verification. Keep the
-local settings file, emulator exports, passwords and service account files
-out of version control.
+If you already have an ignored local copy in the project root, the equivalent
+command is `flutter run --dart-define-from-file=firebase-local.json`.
+Sign in with the test credentials from the PDF. The shared Android client uses
+Email/Password authentication and the default Firestore database. Listings
+and messages written in this mode are visible to the relevant users.
+Keep the PDF, local settings, credentials, service accounts and emulator
+exports out of version control.
+
+### Walk through the main features
+
+1. Sign in as the seller. Open **+ Sell** and enter a title, positive price
+   such as `125,50`, description, category and condition. Add a photo in the
+   default demo. Confirm **Publish** and edit the price in **My listings**.
+2. Check the new price on Home and Search. Select a category, close the app
+   and reopen it without clearing app data. Check the session and category.
+   Try a keyword with no matches to see the empty state.
+3. Sign in as a different buyer on the same backend. Open the listing, tap
+   **Message seller** and send a question. Return to the seller's account,
+   open **Messages** and reply.
+4. Mark the item sold. It leaves Home and Search but stays in **My listings**.
+   Delete the item, log out and press Back to check that protected screens
+   stay closed. Try an incorrect password to see the login error.
+
+### Data and architecture
+
+- **Authentication.** `AuthService` maps Firebase sessions to `MarketUser`.
+  The app routes users to login, verification or Home. A verified session
+  saves the user's own profile at `users/{uid}`.
+- **Listings.** `MarketService` converts `listings/{id}` documents to `Listing`
+  objects. `MarketState` exposes updates through Provider to Home, Search,
+  Details and My listings. Only the seller can edit, mark sold or delete.
+  Storage retains uploaded photos after a listing is deleted. Use sample
+  images because anyone with a download link can view them.
+- **Filters.** Shared Preferences saves the category per Firebase UID on this
+  device. Keyword and price filters stay local to Search. Publishing through
+  **+ Sell** selects **All items**. See the [Home and Search walkthrough](ALPER_DEMO_TR.md).
+- **Messaging.** `MarketState` streams the participant's `Conversation` inbox.
+  The chat screen listens to ordered `ChatMessage` records under
+  `conversations/{id}/messages/{messageId}`. One Firestore transaction saves
+  each message and updates the inbox preview. Only participants can read it.
+
+If a listing, inbox or message stream takes over 10 seconds to return its
+first confirmed snapshot, the screen offers a retry. Listing and chat writes
+wait up to 15 seconds for confirmation. A timed-out write may still complete.
+Check **My listings** before retrying a save. For chat, the service remembers
+the last unconfirmed draft in memory per sender and thread. Retrying that
+same text reuses its message ID. Restarting the app clears this retry state.
 
 ### Checks
 
-Run the integration test on a disposable Android emulator with the local
-Firebase services running. Replace `emulator-5554` with the device ID from
-`flutter devices`.
+Use a disposable Android emulator for device tests. Replace `emulator-5554`
+with its ID. Keep the local Firebase services running for the first device
+test, which creates demo accounts and exercises authentication, photos,
+listing changes, messaging and access rules. The second checks per-user
+category storage on the device.
 
 ```sh
 flutter analyze
 flutter test
 flutter test integration_test/firebase_flow_test.dart -d emulator-5554
+flutter test integration_test/category_preferences_test.dart -d emulator-5554
 ```
+
+Only debug builds launched with `--dart-define=DEMO_STATES=true` show the
+Home and Search preview menu. For submission screenshots, use live app data.
 
 ### Interface and image credits
 

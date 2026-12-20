@@ -1,3 +1,5 @@
+import 'support/market_fakes.dart';
+
 import 'dart:async';
 
 import 'package:campus_market/main.dart';
@@ -74,7 +76,13 @@ Future<(_TestAuth, _TestMarket)> _start(
   final service = _TestMarket(canUploadPhotos: canUploadPhotos);
   addTearDown(auth.events.close);
   addTearDown(service.changes.close);
-  await tester.pumpWidget(CampusMarketApp(auth: auth, service: service));
+  await tester.pumpWidget(
+    CampusMarketApp(
+      auth: auth,
+      service: service,
+      categoryPreferences: MemoryCategoryPreferences(),
+    ),
+  );
   auth.events.add(null);
   await tester.pumpAndSettle();
   return (auth, service);
@@ -128,7 +136,11 @@ void main() {
     addTearDown(service.changes.close);
     await tester.pumpWidget(
       ChangeNotifierProvider(
-        create: (_) => MarketState(service, _user),
+        create: (_) => MarketState(
+          service,
+          _user,
+          categoryPreferences: MemoryCategoryPreferences(),
+        ),
         child: MaterialApp(
           home: ConversationScreen(
             conversation: Conversation.fromMap('thread', {
@@ -203,7 +215,7 @@ void main() {
     service.changes.add([_listing(sold: true)]);
     await tester.pumpAndSettle();
     expect(find.text('Campus test book'), findsNothing);
-    expect(find.text('No active listings yet.'), findsOneWidget);
+    expect(find.text('No listings match your filters.'), findsOneWidget);
   });
 
   testWidgets('listing form retains inline validation', (tester) async {
