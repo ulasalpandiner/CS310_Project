@@ -1,30 +1,31 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../models/listing.dart';
 import '../theme.dart';
+import '../state/market_state.dart';
+import '../widgets/data_status.dart';
 import '../widgets/market_ui.dart';
 import 'listing_form_screen.dart';
 
-class MyListingsScreen extends StatefulWidget {
+class MyListingsScreen extends StatelessWidget {
   const MyListingsScreen({
     super.key,
-    required this.listings,
     required this.onCreate,
     required this.onOpenListing,
   });
 
-  final List<Listing> listings;
   final Future<bool> Function(BuildContext) onCreate;
   final Future<void> Function(BuildContext, Listing) onOpenListing;
 
   @override
-  State<MyListingsScreen> createState() => _MyListingsScreenState();
-}
-
-class _MyListingsScreenState extends State<MyListingsScreen> {
-  @override
   Widget build(BuildContext context) {
-    final ownListings = widget.listings.where((item) => item.isMine).toList();
+    final market = context.watch<MarketState>();
+    final ownListings = (market.listings ?? const <Listing>[])
+        .where((item) => item.isMine)
+        .toList();
     final soldCount = ownListings.where((item) => item.isSold).length;
 
     return MarketPage(
@@ -44,17 +45,16 @@ class _MyListingsScreenState extends State<MyListingsScreen> {
                       style: AppText.heading,
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${ownListings.length - soldCount} active · $soldCount sold',
-                    style: AppText.note,
-                  ),
+                  if (market.listings != null && !market.listingError) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      '${ownListings.length - soldCount} active · $soldCount sold',
+                      style: AppText.note,
+                    ),
+                  ],
                   const SizedBox(height: AppSpacing.medium),
                   ElevatedButton.icon(
-                    onPressed: () async {
-                      await widget.onCreate(context);
-                      if (mounted) setState(() {});
-                    },
+                    onPressed: () => onCreate(context),
                     icon: const Icon(Icons.add_rounded),
                     label: const Text('Create listing'),
                   ),
@@ -62,7 +62,16 @@ class _MyListingsScreenState extends State<MyListingsScreen> {
               ),
             ),
           ),
-          if (ownListings.isEmpty)
+          if (market.listingError || market.listings == null)
+            SliverToBoxAdapter(
+              child: DataStatus(
+                message: market.listingError
+                    ? 'Could not load your listings.'
+                    : 'Loading your listings',
+                retry: market.listingError ? market.retryListings : null,
+              ),
+            )
+          else if (ownListings.isEmpty)
             const SliverToBoxAdapter(
               child: EmptyState(message: 'You have no listings yet.'),
             )
@@ -79,19 +88,12 @@ class _MyListingsScreenState extends State<MyListingsScreen> {
                     children: [
                       ListingCard(
                         listing: listing,
-                        onTap: () async {
-                          await widget.onOpenListing(context, listing);
-                          if (mounted) setState(() {});
-                        },
+                        onTap: () => onOpenListing(context, listing),
                       ),
                       const SizedBox(height: AppSpacing.small),
                       _ListingStatus(isSold: listing.isSold),
                       const SizedBox(height: AppSpacing.small),
-                      OwnerActions(
-                        listing: listing,
-                        listings: widget.listings,
-                        onChanged: (_) => setState(() {}),
-                      ),
+                      OwnerActions(listing: listing),
                     ],
                   ),
                 );
@@ -106,13 +108,11 @@ class _MyListingsScreenState extends State<MyListingsScreen> {
 class ListingDetailsScreen extends StatefulWidget {
   const ListingDetailsScreen({
     super.key,
-    required this.listing,
-    required this.listings,
+    required this.listingId,
     required this.onMessageSeller,
   });
 
-  final Listing listing;
-  final List<Listing> listings;
+  final String listingId;
   final void Function(BuildContext, Listing) onMessageSeller;
 
   @override
@@ -121,7 +121,6 @@ class ListingDetailsScreen extends StatefulWidget {
 
 class _ListingDetailsScreenState extends State<ListingDetailsScreen> {
   final _photoController = PageController();
-  late Listing _listing = widget.listing;
   int _selectedPhoto = 0;
 
   @override
@@ -145,18 +144,40 @@ class _ListingDetailsScreenState extends State<ListingDetailsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final photos = _listing.photos;
+    final market = context.watch<MarketState>();
+    final listing = market.listing(widget.listingId);
+    if (market.listingError || market.listings == null) {
+      return MarketPage(
+        title: 'Listing details',
+        child: DataStatus(
+          message: market.listingError
+              ? 'Could not load the listing.'
+              : 'Loading listing',
+          retry: market.listingError ? market.retryListings : null,
+        ),
+      );
+    }
+    if (listing == null) {
+      return const MarketPage(
+        title: 'Listing details',
+        child: EmptyState(message: 'This listing is no longer available.'),
+      );
+    }
+    final photos = listing.photos;
+    final selectedPhoto = photos.isEmpty
+        ? 0
+        : _selectedPhoto.clamp(0, photos.length - 1);
     final fallback = photos
         .where((photo) => photo.startsWith('assets/'))
         .firstOrNull;
 
     return MarketPage(
       title: 'Listing details',
-      bottomNavigationBar: _listing.isMine
+      bottomNavigationBar: listing.isMine
           ? null
           : _ListingContactBar(
-              isSold: _listing.isSold,
-              onMessageSeller: () => widget.onMessageSeller(context, _listing),
+              isSold: listing.isSold,
+              onMessageSeller: () => widget.onMessageSeller(context, listing),
             ),
       child: ListView(
         children: [
@@ -173,7 +194,7 @@ class _ListingDetailsScreenState extends State<ListingDetailsScreen> {
                         image: true,
                         label: photos.isEmpty
                             ? 'No photo available'
-                            : '${_listing.title}, photo',
+                            : '${listing.title}, photo',
                         child: ListingImage(
                           source: photos.isEmpty ? '' : photos.first,
                           width: double.infinity,
@@ -193,7 +214,7 @@ class _ListingDetailsScreenState extends State<ListingDetailsScreen> {
                                   setState(() => _selectedPhoto = index),
                               itemBuilder: (context, index) => Semantics(
                                 image: true,
-                                label: '${_listing.title}, photo ${index + 1}',
+                                label: '${listing.title}, photo ${index + 1}',
                                 child: ListingImage(
                                   source: photos[index],
                                   fallbackSource: fallback,
@@ -210,7 +231,7 @@ class _ListingDetailsScreenState extends State<ListingDetailsScreen> {
                               child: IgnorePointer(
                                 child: Semantics(
                                   label:
-                                      'Photo ${_selectedPhoto + 1} of ${photos.length}',
+                                      'Photo ${selectedPhoto + 1} of ${photos.length}',
                                   excludeSemantics: true,
                                   child: DecoratedBox(
                                     decoration: BoxDecoration(
@@ -223,7 +244,7 @@ class _ListingDetailsScreenState extends State<ListingDetailsScreen> {
                                         vertical: 5,
                                       ),
                                       child: Text(
-                                        '${_selectedPhoto + 1} / ${photos.length}',
+                                        '${selectedPhoto + 1} / ${photos.length}',
                                         style: AppText.note.copyWith(
                                           color: AppColors.white,
                                         ),
@@ -247,7 +268,7 @@ class _ListingDetailsScreenState extends State<ListingDetailsScreen> {
               children: [
                 for (var index = 0; index < photos.length; index++)
                   Semantics(
-                    selected: index == _selectedPhoto,
+                    selected: index == selectedPhoto,
                     child: IconButton(
                       tooltip: 'View photo ${index + 1}',
                       onPressed: () => _selectPhoto(index),
@@ -258,7 +279,7 @@ class _ListingDetailsScreenState extends State<ListingDetailsScreen> {
                           borderRadius: BorderRadius.circular(10),
                         ),
                         side: BorderSide(
-                          color: index == _selectedPhoto
+                          color: index == selectedPhoto
                               ? AppColors.navy
                               : AppColors.control,
                           width: index == _selectedPhoto ? 2 : 1,
@@ -279,17 +300,14 @@ class _ListingDetailsScreenState extends State<ListingDetailsScreen> {
             ),
           ],
           const SizedBox(height: AppSpacing.large),
-          Text(_listing.category, style: AppText.eyebrow),
+          Text(listing.category, style: AppText.eyebrow),
           const SizedBox(height: 4),
           Semantics(
             header: true,
-            child: Text(_listing.title, style: AppText.display),
+            child: Text(listing.title, style: AppText.display),
           ),
           const SizedBox(height: AppSpacing.small),
-          Text(
-            _listing.priceLabel,
-            style: AppText.price.copyWith(fontSize: 24),
-          ),
+          Text(listing.priceLabel, style: AppText.price.copyWith(fontSize: 24)),
           const SizedBox(height: AppSpacing.medium),
           Wrap(
             spacing: AppSpacing.small,
@@ -297,10 +315,10 @@ class _ListingDetailsScreenState extends State<ListingDetailsScreen> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               MarketBadge(
-                label: _listing.condition,
-                semanticLabel: 'Condition: ${_listing.condition}',
+                label: listing.condition,
+                semanticLabel: 'Condition: ${listing.condition}',
               ),
-              _ListingStatus(isSold: _listing.isSold),
+              _ListingStatus(isSold: listing.isSold),
             ],
           ),
           const SizedBox(height: AppSpacing.large),
@@ -309,7 +327,7 @@ class _ListingDetailsScreenState extends State<ListingDetailsScreen> {
             child: const Text('About this item', style: AppText.heading),
           ),
           const SizedBox(height: AppSpacing.small),
-          Text(_listing.description),
+          Text(listing.description),
           const SizedBox(height: AppSpacing.large),
           DecoratedBox(
             decoration: BoxDecoration(
@@ -331,12 +349,9 @@ class _ListingDetailsScreenState extends State<ListingDetailsScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        Text('Seller: ${listing.seller}', style: AppText.price),
                         Text(
-                          'Seller: ${_listing.seller}',
-                          style: AppText.price,
-                        ),
-                        Text(
-                          'Posted ${MaterialLocalizations.of(context).formatMediumDate(_listing.postedAt)}',
+                          'Posted ${MaterialLocalizations.of(context).formatMediumDate(listing.postedAt)}',
                           style: AppText.note,
                         ),
                       ],
@@ -347,24 +362,8 @@ class _ListingDetailsScreenState extends State<ListingDetailsScreen> {
             ),
           ),
           const SizedBox(height: AppSpacing.large),
-          if (_listing.isMine)
-            OwnerActions(
-              listing: _listing,
-              listings: widget.listings,
-              onChanged: (item) {
-                if (item == null) {
-                  Navigator.pop(context);
-                  return;
-                }
-                if (_photoController.hasClients && _selectedPhoto != 0) {
-                  _photoController.jumpToPage(0);
-                }
-                setState(() {
-                  _listing = item;
-                  _selectedPhoto = 0;
-                });
-              },
-            ),
+          if (listing.isMine)
+            OwnerActions(listing: listing, closeOnDelete: true),
         ],
       ),
     );
@@ -425,67 +424,96 @@ class _ListingContactBar extends StatelessWidget {
   }
 }
 
-class OwnerActions extends StatelessWidget {
+class OwnerActions extends StatefulWidget {
   const OwnerActions({
     super.key,
     required this.listing,
-    required this.listings,
-    required this.onChanged,
+    this.closeOnDelete = false,
   });
-
   final Listing listing;
-  final List<Listing> listings;
-  final ValueChanged<Listing?> onChanged;
+  final bool closeOnDelete;
+
+  @override
+  State<OwnerActions> createState() => _OwnerActionsState();
+}
+
+class _OwnerActionsState extends State<OwnerActions> {
+  bool _busy = false;
 
   Future<void> _edit(BuildContext context) async {
-    final edited = await Navigator.push<Listing>(
-      context,
-      MaterialPageRoute(
-        builder: (context) =>
-            ListingFormScreen(listingId: listing.id, listing: listing),
-      ),
-    );
-    if (!context.mounted || edited == null) return;
-    final index = listings.indexWhere((item) => item.id == listing.id);
-    if (index == -1) return;
-    listings[index] = edited;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Listing updated.')));
-    onChanged(edited);
+    if (_busy) return;
+    final listing = widget.listing;
+    setState(() => _busy = true);
+    try {
+      final edited = await Navigator.push<bool>(
+        context,
+        MaterialPageRoute(builder: (_) => ListingFormScreen(listing: listing)),
+      );
+      if (context.mounted && edited == true) {
+        marketFeedback(context, 'Listing updated.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
-  Future<void> _markSold(BuildContext context) async {
-    final confirmed = await confirmAction(
-      context,
-      title: 'Mark as sold?',
-      message:
-          'The listing will stay in My listings and leave the active feed.',
-      confirmLabel: 'Mark sold',
-    );
-    if (!context.mounted || !confirmed) return;
-    listing.isSold = true;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Listing marked as sold.')));
-    onChanged(listing);
-  }
-
-  Future<void> _delete(BuildContext context) async {
-    final confirmed = await confirmAction(
-      context,
-      title: 'Delete this listing?',
-      message:
-          'This listing will be removed from your items and the active feed.',
-      confirmLabel: 'Delete',
-      destructive: true,
-    );
-    if (!context.mounted || !confirmed) return;
-    listings.removeWhere((item) => item.id == listing.id);
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Listing deleted.')));
-    onChanged(null);
+  Future<void> _change({required bool delete}) async {
+    if (_busy) return;
+    final market = context.read<MarketState>();
+    final id = widget.listing.id;
+    final closeOnDelete = widget.closeOnDelete;
+    final route = ModalRoute.of(context);
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _busy = true);
+    try {
+      final confirmed = await confirmAction(
+        context,
+        title: delete ? 'Delete this listing?' : 'Mark as sold?',
+        message: delete
+            ? 'The listing will be removed from your items and the active feed.'
+            : 'The listing will stay in My listings and leave the active feed.',
+        confirmLabel: delete ? 'Delete' : 'Mark sold',
+        destructive: delete,
+      );
+      if (!mounted || !confirmed) return;
+      if (delete) {
+        await market.deleteListing(id);
+      } else {
+        await market.markSold(id);
+      }
+      if (messenger.mounted) {
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              delete ? 'Listing deleted.' : 'Listing marked as sold.',
+            ),
+          ),
+        );
+      }
+      if (delete &&
+          closeOnDelete &&
+          navigator.mounted &&
+          route?.isCurrent == true) {
+        navigator.pop();
+      }
+    } catch (error) {
+      if (messenger.mounted) {
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              error is TimeoutException
+                  ? 'Change not confirmed. Check My listings before trying again.'
+                  : 'Could not change the listing. Try again.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override
@@ -495,19 +523,19 @@ class OwnerActions extends StatelessWidget {
       runSpacing: AppSpacing.small,
       children: [
         OutlinedButton.icon(
-          onPressed: () => _edit(context),
+          onPressed: _busy ? null : () => _edit(context),
           icon: const Icon(Icons.edit_outlined, size: 18),
           label: const Text('Edit'),
         ),
-        if (!listing.isSold)
+        if (!widget.listing.isSold)
           OutlinedButton.icon(
-            onPressed: () => _markSold(context),
+            onPressed: _busy ? null : () => _change(delete: false),
             icon: const Icon(Icons.check_rounded, size: 18),
             label: const Text('Mark as sold'),
           ),
         TextButton.icon(
           style: TextButton.styleFrom(foregroundColor: AppColors.error),
-          onPressed: () => _delete(context),
+          onPressed: _busy ? null : () => _change(delete: true),
           icon: const Icon(Icons.delete_outline_rounded, size: 18),
           label: const Text('Delete'),
         ),

@@ -1,13 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:provider/provider.dart';
 
 import '../models/listing.dart';
 import '../theme.dart';
+import '../state/market_state.dart';
+import '../widgets/data_status.dart';
 import '../widgets/market_ui.dart';
 
 class ListingFormScreen extends StatefulWidget {
-  const ListingFormScreen({super.key, required this.listingId, this.listing});
-
-  final int listingId;
+  const ListingFormScreen({super.key, this.listing});
   final Listing? listing;
 
   @override
@@ -15,13 +19,6 @@ class ListingFormScreen extends StatefulWidget {
 }
 
 class _ListingFormScreenState extends State<ListingFormScreen> {
-  static const _samplePhotos = {
-    'assets/images/textbook-photo.jpg': 'Textbook',
-    'assets/images/desk-lamp-photo.jpg': 'Desk lamp',
-    'assets/images/dorm-chair-photo.jpg': 'Dorm chair',
-    'assets/images/headphones-photo.jpg': 'Headphones',
-  };
-
   final _formKey = GlobalKey<FormState>();
   final _photoSectionKey = GlobalKey();
   late final TextEditingController _title;
@@ -31,6 +28,9 @@ class _ListingFormScreenState extends State<ListingFormScreen> {
   String? _category;
   String? _condition;
   bool _submitted = false;
+  bool _busy = false;
+  bool _confirming = false;
+  String? _draftId;
 
   bool get _isEditing => widget.listing != null;
 
@@ -44,8 +44,12 @@ class _ListingFormScreenState extends State<ListingFormScreen> {
     _title = TextEditingController(text: listing?.title);
     _price = TextEditingController(text: listing?.price.toString());
     _description = TextEditingController(text: listing?.description);
-    _category = listing?.category;
-    _condition = listing?.condition;
+    _category = listingCategories.contains(listing?.category)
+        ? listing?.category
+        : null;
+    _condition = listingConditions.contains(listing?.condition)
+        ? listing?.condition
+        : null;
     _photos = List<String>.of(listing?.photos ?? []);
   }
 
@@ -58,39 +62,43 @@ class _ListingFormScreenState extends State<ListingFormScreen> {
   }
 
   Future<void> _addPhoto() async {
-    final selected = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => SimpleDialog(
-        title: const Text('Choose a sample photo'),
-        children: [
-          for (final photo in _samplePhotos.entries)
-            if (!_photos.contains(photo.key))
-              SimpleDialogOption(
-                onPressed: () => Navigator.pop(dialogContext, photo.key),
-                child: Row(
-                  children: [
-                    ListingImage(source: photo.key, width: 56, height: 48),
-                    const SizedBox(width: AppSpacing.medium),
-                    Expanded(child: Text(photo.value)),
-                  ],
-                ),
-              ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || selected == null) return;
-    setState(() => _photos.add(selected));
+    if (_busy || _confirming || _photos.length >= 8) return;
+    final market = context.read<MarketState>();
+    setState(() => _busy = true);
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1600,
+        imageQuality: 85,
+      );
+      if (picked == null || !mounted) return;
+      final url = await market.uploadPhoto(
+        await picked.readAsBytes(),
+        picked.name,
+      );
+      if (mounted) setState(() => _photos.add(url));
+    } catch (error) {
+      if (mounted) {
+        marketFeedback(
+          context,
+          error is FormatException
+              ? error.message
+              : 'Could not upload the photo. Try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _submit() async {
+    if (_busy || _confirming) return;
+    final market = context.read<MarketState>();
     if (!_submitted) setState(() => _submitted = true);
     final invalidFields = _formKey.currentState!.validateGranularly();
-    if (invalidFields.isNotEmpty || _photos.isEmpty) {
-      final firstProblem = _photos.isEmpty
+    final needsPhoto = market.canUploadPhotos && _photos.isEmpty;
+    if (invalidFields.isNotEmpty || needsPhoto) {
+      final firstProblem = needsPhoto
           ? _photoSectionKey.currentContext
           : invalidFields.first.context;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -108,37 +116,62 @@ class _ListingFormScreenState extends State<ListingFormScreen> {
     }
 
     FocusScope.of(context).unfocus();
-    final confirmed = await confirmAction(
-      context,
-      title: _isEditing ? 'Save these changes?' : 'Publish this listing?',
-      message: _isEditing
-          ? 'Save the updated photos and listing information.'
-          : 'Your listing will appear in the active campus feed.',
-      confirmLabel: _isEditing ? 'Save' : 'Publish',
-    );
-    if (!mounted || !confirmed) return;
+    _confirming = true;
+    try {
+      final confirmed = await confirmAction(
+        context,
+        title: _isEditing ? 'Save these changes?' : 'Publish this listing?',
+        message: _isEditing
+            ? 'Save the changes to your listing.'
+            : 'Your listing will appear in the active campus feed.',
+        confirmLabel: _isEditing ? 'Save' : 'Publish',
+      );
+      if (!mounted || !confirmed) return;
 
-    final original = widget.listing;
-    Navigator.pop(
-      context,
-      Listing(
-        id: original?.id ?? widget.listingId,
+      setState(() => _busy = true);
+      final original = widget.listing;
+      final item = Listing(
+        id: original?.id ?? (_draftId ??= market.newListingId()),
         title: _title.text.trim(),
         price: _enteredPrice!,
         description: _description.text.trim(),
         category: _category!,
         condition: _condition!,
-        seller: original?.seller ?? 'You',
-        isMine: original?.isMine ?? true,
+        seller: original?.seller ?? market.user.name,
+        sellerId: original?.sellerId ?? market.user.id,
+        isMine: true,
         isSold: original?.isSold ?? false,
         postedAt: original?.postedAt,
         photos: List<String>.of(_photos),
-      ),
-    );
+      );
+      if (_isEditing) {
+        await market.updateListing(item);
+      } else {
+        await market.createListing(item);
+      }
+      if (mounted) Navigator.pop(context, true);
+    } on TimeoutException {
+      if (mounted) {
+        marketFeedback(
+          context,
+          'Save not confirmed. Check My listings before trying again.',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        marketFeedback(
+          context,
+          'Could not save the listing. Your changes are still here.',
+        );
+      }
+    } finally {
+      _confirming = false;
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
-  Widget _photoEditor() {
-    final canAdd = _samplePhotos.keys.any((path) => !_photos.contains(path));
+  Widget _photoEditor(bool canUploadPhotos) {
+    final canAdd = !_busy && _photos.length < 8;
     return Container(
       key: _photoSectionKey,
       padding: const EdgeInsets.all(AppSpacing.large),
@@ -149,10 +182,13 @@ class _ListingFormScreenState extends State<ListingFormScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Photos *', style: AppText.heading),
+          Text(canUploadPhotos ? 'Photos *' : 'Photos', style: AppText.heading),
           const SizedBox(height: 5),
-          const Text(
-            'Choose sample photos for your demo listing.',
+          Text(
+            canUploadPhotos
+                ? 'Choose up to eight photos from your device.'
+                : 'Photo uploads are unavailable in this Firebase project. '
+                      'You can save the listing without photos.',
             style: AppText.note,
           ),
           const SizedBox(height: AppSpacing.medium),
@@ -173,8 +209,9 @@ class _ListingFormScreenState extends State<ListingFormScreen> {
                           ),
                           IconButton(
                             tooltip: 'Remove photo ${index + 1}',
-                            onPressed: () =>
-                                setState(() => _photos.removeAt(index)),
+                            onPressed: _busy
+                                ? null
+                                : () => setState(() => _photos.removeAt(index)),
                             icon: const Icon(Icons.delete_outline_rounded),
                             color: AppColors.navy,
                           ),
@@ -184,12 +221,13 @@ class _ListingFormScreenState extends State<ListingFormScreen> {
                 ],
               ),
             ),
-          OutlinedButton.icon(
-            onPressed: canAdd ? _addPhoto : null,
-            icon: const Icon(Icons.add_photo_alternate_outlined),
-            label: const Text('Add photo'),
-          ),
-          if (_submitted && _photos.isEmpty)
+          if (canUploadPhotos)
+            OutlinedButton.icon(
+              onPressed: canAdd ? _addPhoto : null,
+              icon: const Icon(Icons.add_photo_alternate_outlined),
+              label: const Text('Add photo'),
+            ),
+          if (canUploadPhotos && _submitted && _photos.isEmpty)
             Padding(
               padding: const EdgeInsets.only(top: AppSpacing.small),
               child: Semantics(
@@ -207,92 +245,115 @@ class _ListingFormScreenState extends State<ListingFormScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final canUploadPhotos = context.select(
+      (MarketState market) => market.canUploadPhotos,
+    );
     return MarketPage(
       title: _isEditing ? 'Edit listing' : 'Create listing',
-      child: Form(
-        key: _formKey,
-        autovalidateMode: _submitted
-            ? AutovalidateMode.onUserInteraction
-            : AutovalidateMode.disabled,
-        child: SingleChildScrollView(
-          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _photoEditor(),
-              const SizedBox(height: AppSpacing.extraLarge),
-              const Text('Listing details', style: AppText.heading),
-              const SizedBox(height: AppSpacing.medium),
-              TextFormField(
-                controller: _title,
-                decoration: const InputDecoration(labelText: 'Title *'),
-                textInputAction: TextInputAction.next,
-                validator: (value) =>
-                    (value ?? '').trim().isEmpty ? 'Enter a title.' : null,
-              ),
-              const SizedBox(height: AppSpacing.large),
-              TextFormField(
-                controller: _price,
-                decoration: const InputDecoration(labelText: 'Price (TRY) *'),
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
+      child: PopScope(
+        canPop: !_busy,
+        child: Form(
+          key: _formKey,
+          autovalidateMode: _submitted
+              ? AutovalidateMode.onUserInteraction
+              : AutovalidateMode.disabled,
+          child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _photoEditor(canUploadPhotos),
+                const SizedBox(height: AppSpacing.extraLarge),
+                const Text('Listing details', style: AppText.heading),
+                const SizedBox(height: AppSpacing.medium),
+                TextFormField(
+                  controller: _title,
+                  enabled: !_busy,
+                  maxLength: 150,
+                  decoration: const InputDecoration(labelText: 'Title *'),
+                  textInputAction: TextInputAction.next,
+                  validator: (value) =>
+                      (value ?? '').trim().isEmpty ? 'Enter a title.' : null,
                 ),
-                textInputAction: TextInputAction.next,
-                validator: (value) {
-                  final price = _enteredPrice;
-                  if (price == null || !price.isFinite || price <= 0) {
-                    return 'Enter a price greater than 0.';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: AppSpacing.large),
-              TextFormField(
-                controller: _description,
-                decoration: const InputDecoration(labelText: 'Description *'),
-                minLines: 2,
-                maxLines: 4,
-                validator: (value) => (value ?? '').trim().isEmpty
-                    ? 'Enter a description.'
-                    : null,
-              ),
-              const SizedBox(height: AppSpacing.large),
-              DropdownButtonFormField<String>(
-                initialValue: widget.listing?.category,
-                decoration: const InputDecoration(labelText: 'Category *'),
-                isExpanded: true,
-                items: [
-                  for (final category in listingCategories)
-                    DropdownMenuItem(value: category, child: Text(category)),
-                ],
-                onChanged: (value) => _category = value,
-                validator: (value) =>
-                    value == null ? 'Choose a category.' : null,
-              ),
-              const SizedBox(height: AppSpacing.large),
-              DropdownButtonFormField<String>(
-                initialValue: widget.listing?.condition,
-                decoration: const InputDecoration(labelText: 'Condition *'),
-                isExpanded: true,
-                items: [
-                  for (final condition in listingConditions)
-                    DropdownMenuItem(value: condition, child: Text(condition)),
-                ],
-                onChanged: (value) => _condition = value,
-                validator: (value) =>
-                    value == null ? 'Choose a condition.' : null,
-              ),
-              const SizedBox(height: AppSpacing.extraLarge),
-              ElevatedButton(
-                onPressed: _submit,
-                child: Text(_isEditing ? 'Save changes' : 'Publish listing'),
-              ),
-              const SizedBox(height: AppSpacing.small),
-              OutlinedButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Cancel'),
-              ),
-            ],
+                const SizedBox(height: AppSpacing.large),
+                TextFormField(
+                  controller: _price,
+                  enabled: !_busy,
+                  decoration: const InputDecoration(
+                    labelText: 'Price (TRY) *',
+                    errorMaxLines: 2,
+                  ),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  textInputAction: TextInputAction.next,
+                  validator: (value) {
+                    final price = _enteredPrice;
+                    if (price == null || !price.isFinite || price <= 0) {
+                      return 'Enter a price greater than 0.';
+                    }
+                    if (!RegExp(
+                      r'^\d+([.,]\d{1,2})?$',
+                    ).hasMatch(_price.text.trim())) {
+                      return 'Use up to two decimal places, e.g. 25.50 or 25,50.';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: AppSpacing.large),
+                TextFormField(
+                  controller: _description,
+                  enabled: !_busy,
+                  maxLength: 2500,
+                  decoration: const InputDecoration(labelText: 'Description *'),
+                  minLines: 2,
+                  maxLines: 4,
+                  validator: (value) => (value ?? '').trim().isEmpty
+                      ? 'Enter a description.'
+                      : null,
+                ),
+                const SizedBox(height: AppSpacing.large),
+                DropdownButtonFormField<String>(
+                  initialValue: _category,
+                  decoration: const InputDecoration(labelText: 'Category *'),
+                  isExpanded: true,
+                  items: [
+                    for (final category in listingCategories)
+                      DropdownMenuItem(value: category, child: Text(category)),
+                  ],
+                  onChanged: _busy ? null : (value) => _category = value,
+                  validator: (value) =>
+                      value == null ? 'Choose a category.' : null,
+                ),
+                const SizedBox(height: AppSpacing.large),
+                DropdownButtonFormField<String>(
+                  initialValue: _condition,
+                  decoration: const InputDecoration(labelText: 'Condition *'),
+                  isExpanded: true,
+                  items: [
+                    for (final condition in listingConditions)
+                      DropdownMenuItem(
+                        value: condition,
+                        child: Text(condition),
+                      ),
+                  ],
+                  onChanged: _busy ? null : (value) => _condition = value,
+                  validator: (value) =>
+                      value == null ? 'Choose a condition.' : null,
+                ),
+                const SizedBox(height: AppSpacing.extraLarge),
+                if (_busy) const LinearProgressIndicator(),
+                ElevatedButton(
+                  onPressed: _busy ? null : _submit,
+                  child: Text(_isEditing ? 'Save changes' : 'Publish listing'),
+                ),
+                const SizedBox(height: AppSpacing.small),
+                OutlinedButton(
+                  onPressed: _busy ? null : () => Navigator.pop(context),
+                  child: const Text('Cancel'),
+                ),
+              ],
+            ),
           ),
         ),
       ),

@@ -1,0 +1,53 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function campusMember() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.matches('^[^@]+@sabanciuniv[.]edu$');
+    }
+
+    function textWithin(value, maximum) {
+      return value is string && value.size() > 0 && value.size() <= maximum;
+    }
+
+    function validListing(data) {
+      return data.keys().hasOnly(['title', 'price', 'description', 'category',
+                                  'condition', 'seller', 'sellerId', 'photos',
+                                  'isSold', 'postedAt'])
+        && textWithin(data.title, 150)
+        && data.price is number && data.price > 0
+        && textWithin(data.description, 2500)
+        && data.category in ['Textbooks', 'Electronics', 'Dorm items', 'Clothing']
+        && data.condition in ['New', 'Like new', 'Good', 'Fair']
+        && textWithin(data.seller, 120)
+        && data.sellerId is string
+        && data.photos is list && data.photos.size() <= 8
+        && data.isSold is bool && data.postedAt is timestamp;
+    }
+
+    match /users/{uid} {
+      allow get: if campusMember() && request.auth.uid == uid;
+      allow create, update: if campusMember() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['name', 'email', 'emailVerified', 'photoUrl'])
+        && textWithin(request.resource.data.name, 120)
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.emailVerified == true
+        && request.resource.data.get('photoUrl', '') is string;
+    }
+
+    match /listings/{listingId} {
+      allow read: if campusMember()
+        && (resource.data.isSold == false || resource.data.sellerId == request.auth.uid);
+      allow create: if campusMember() && validListing(request.resource.data)
+        && request.resource.data.sellerId == request.auth.uid
+        && request.resource.data.isSold == false
+        && request.resource.data.postedAt == request.time;
+      allow update: if campusMember() && resource.data.sellerId == request.auth.uid
+        && validListing(request.resource.data)
+        && !request.resource.data.diff(resource.data).affectedKeys()
+          .hasAny(['sellerId', 'seller', 'postedAt']);
+      allow delete: if campusMember() && resource.data.sellerId == request.auth.uid;
+    }
+  }
+}

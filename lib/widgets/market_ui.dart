@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/listing.dart';
+import '../services/firebase_setup.dart';
 import '../theme.dart';
 
 class MarketPage extends StatelessWidget {
@@ -87,12 +88,14 @@ class ListingImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final resolvedSource = resolveListingPhoto(source);
     final Widget image;
-    if (source.startsWith('https://')) {
+    if (resolvedSource.startsWith('https://') ||
+        resolvedSource.startsWith('http://')) {
       Widget fallback() =>
           fallbackSource == null ? _placeholder() : _asset(fallbackSource!);
       image = Image.network(
-        source,
+        resolvedSource,
         fit: fit,
         excludeFromSemantics: true,
         loadingBuilder: (context, child, progress) =>
@@ -100,7 +103,7 @@ class ListingImage extends StatelessWidget {
         errorBuilder: (context, error, stack) => fallback(),
       );
     } else {
-      image = source.isEmpty ? _placeholder() : _asset(source);
+      image = resolvedSource.isEmpty ? _placeholder() : _asset(resolvedSource);
     }
 
     return ClipRRect(

@@ -1,12 +1,38 @@
 # CampusMarket | CS310 Group 14
 
-## Step 2.2 Flutter interface
+## Step 3 · Authentication and seller listings
 
-CampusMarket implements the approved marketplace screens from Step 2.1. The demo uses example accounts, listings and messages in memory. Signing out or restarting the app resets the demo session. Firebase integration is planned for Step 3.
+This branch connects the Step 2.2 account screens and listing forms to
+Firebase Authentication, Cloud Firestore and optional Firebase Storage.
+Verified campus members can browse active listings and manage their own
+items. Home reflects changes through Provider. Search retains the Step 2.2
+interface, and Messages still uses the local Step 2.2 demo.
 
-### Run the app
+Firebase preserves the signed-in session and Firestore stores the listings.
+The Home category filter lasts only for the current session in this branch.
+The final group version must also save and restore a user setting with
+Shared Preferences. The Home and Search contribution covers that requirement
+by remembering the selected category for each user.
 
-Use **Flutter 3.47.9 stable** with **Dart 3.13.7**. Start an Android emulator or iOS simulator, then run these commands from the repository folder.
+**Keep these rules local.** This branch covers user profiles, listings and
+listing photos. Its Firestore rules omit conversations and messages.
+Deploying them on their own to the shared project would block chat access.
+Merge and test the complete group rules before any deployment.
+
+### Run on an Android emulator
+
+Use **Flutter 3.47.9 stable**, **Dart 3.13.7**, **Java 21 or newer** and the
+[Firebase CLI](https://firebase.google.com/docs/cli). Start an Android virtual
+device in Android Studio. Open two terminals at the repository root.
+
+In the first terminal, start the local Firebase emulators. The checked-in
+configuration works without cloud credentials or a billing account.
+
+```sh
+firebase emulators:start --project demo-campusmarket-step3 --only auth,firestore,storage --export-on-exit=./firebase-export
+```
+
+In the second terminal, start the Flutter app in debug mode.
 
 ```sh
 flutter pub get
@@ -14,23 +40,95 @@ flutter devices
 flutter run
 ```
 
-If multiple devices are available, use `flutter run -d <device-id>`. For a browser preview, use `flutter run -d chrome`.
+If several devices appear, add `-d` and the Android emulator ID to the run
+command. Keep the Firebase emulators running. The app reaches the host via
+`10.0.2.2` on ports 9099 (Auth), 8180 (Firestore) and 9199 (Storage).
+Inspect local data in the [Emulator UI](http://127.0.0.1:4000). A graceful
+stop saves emulator data to `firebase-export`. On subsequent starts, add
+`--import=./firebase-export` to the Firebase command to restore that data.
 
-### Try the main flows
+For a local rehearsal without photos, use
+`flutter run --dart-define=TEXT_ONLY_DEMO=true`. In the default local mode,
+add a sample image from `assets/images/` to the Android gallery before
+creating a listing.
 
-1. Sign in with `student@sabanciuniv.edu` and a sample password such as `campus123`. Use `unverified@sabanciuniv.edu` to try the verification screen from login, or follow **Create an account**.
-2. Open a listing, try **Search listings & filters**, or open a conversation and send an example message.
-3. Use **+ Sell** to enter a listing. Choose at least one sample photo and fill out the required fields. The form shows field errors and asks for confirmation when the values are valid.
-4. In **My listings**, edit an item, mark it as sold or delete it. Sold items stay in My listings and leave the active feed and search results.
+### Try the seller workflow
 
-### Code and checks
+1. Select **Create an account**. Use a made-up address ending in
+   `@sabanciuniv.edu` for the local demo. Open the verification link printed
+   by the Auth emulator on the host, then tap **I have verified my email**.
+2. Log out and try an incorrect password. Check the error message, sign in
+   again and open **+ Sell**.
+3. Enter the title, price, description, category and condition. Use a positive
+   price with at most two decimal places, such as `125,50`. Add a photo when
+   enabled. Select **Publish listing** and confirm **Publish**.
+4. In **My listings**, edit the price and confirm **Save**. Check Home, then
+   close and reopen the app without clearing Android app data. The verified
+   session and the updated listing should still be available.
+5. Mark the item sold. It leaves the active feed and stays in **My listings**.
+   Delete it and check that the record disappears. Log out and press Back to
+   verify that protected screens stay closed.
 
-- `lib/screens/` contains the account, listing, search and conversation screens. They use `Navigator`, `MaterialPageRoute` and `setState`.
-- `lib/models/listing.dart` defines the listing model and the example data. The feed lazily renders records with `SliverList.builder` and reusable listing cards.
-- `lib/theme.dart` and `lib/widgets/market_ui.dart` hold the shared colors, typography, spacing and widgets. The form uses `Form` and `TextFormField`.
-- Run `flutter analyze` and `flutter test` for static analysis and the widget checks, including portrait sizes of 320 × 568 and 430 × 932.
+### Data flow
 
-The interface uses [Sabancı University's official color guide](https://www.sabanciuniv.edu/sites/default/files/2026-01/kurumsal-iletisim-kilavuzu-2025.pdf), a bundled [Roboto font](assets/fonts/OFL-Roboto.txt), and locally bundled synthetic demo listing photos. The headphones gallery also demonstrates an online image by C D-X, with a local photo available if the network image fails. [Photo credit](https://unsplash.com/photos/flatlay-photography-of-wireless-headphones-PDX_a_82obo)
+- `AuthService` exposes the Firebase session as a stream of `MarketUser`
+  objects. The app routes users to login, email verification or Home.
+  A verified session saves the profile at `users/{uid}`.
+- `MarketService` maps Firestore documents from `listings/{listingId}` to
+  `Listing` objects. `MarketState` listens to the listing stream and notifies
+  Provider consumers. The seller UID determines ownership. Only the seller
+  can edit, mark sold or delete an item.
+- Listing writes use online transactions. If confirmation takes longer than
+  15 seconds, check **My listings** before retrying. The write may still
+  complete. The form keeps the inputs and reuses the same document ID.
+- Storage holds the uploaded images. Removing a photo from a draft or deleting
+  a listing leaves the uploaded file in Storage. Use non-sensitive sample
+  images because anyone with a download link can view them.
+
+### Optional shared Firebase setup
+
+Use a separate Android emulator for the shared project. It needs the Android
+app `edu.sabanci.campus_market`, Email/Password authentication, the default
+Firestore database and the group's complete security rules. For the Spark
+setup, leave `FIREBASE_STORAGE_BUCKET` unset to use text-only listings.
+Obtain the client settings from the project owner and replace the placeholders
+in a local `firebase-local.json` file at the repository root.
+
+```json
+{
+  "FIREBASE_PROJECT_ID": "your-project-id",
+  "FIREBASE_API_KEY": "your-client-api-key",
+  "FIREBASE_APP_ID": "your-android-app-id",
+  "FIREBASE_SENDER_ID": "your-project-number"
+}
+```
+
+```sh
+flutter run --dart-define-from-file=firebase-local.json
+```
+
+Use an accessible university email address for cloud verification. Keep the
+local settings file, emulator exports, passwords and service account files
+out of version control.
+
+### Checks
+
+Run the integration test on a disposable Android emulator with the local
+Firebase services running. Replace `emulator-5554` with the device ID from
+`flutter devices`.
+
+```sh
+flutter analyze
+flutter test
+flutter test integration_test/firebase_flow_test.dart -d emulator-5554
+```
+
+### Interface and image credits
+
+The interface follows [Sabancı University's color guide](https://www.sabanciuniv.edu/sites/default/files/2026-01/kurumsal-iletisim-kilavuzu-2025.pdf)
+and uses the bundled [Roboto font](assets/fonts/OFL-Roboto.txt). The earlier
+Step 2.2 headphones gallery also featured a
+[photo by C D-X](https://unsplash.com/photos/flatlay-photography-of-wireless-headphones-PDX_a_82obo).
 
 <details>
 <summary>Demo photo assets</summary>

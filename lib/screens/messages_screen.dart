@@ -7,7 +7,7 @@ import '../widgets/market_ui.dart';
 class Conversation {
   Conversation({required this.listingId, required this.messages});
 
-  final int listingId;
+  final String listingId;
   final List<ChatMessage> messages;
 }
 
